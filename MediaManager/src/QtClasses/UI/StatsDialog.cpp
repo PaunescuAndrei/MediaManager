@@ -598,7 +598,7 @@ void StatsDialog::refreshStreakProtection()
                 : QString("On — next miss needs %1x target").arg(nextMult, 0, 'f', 1);
             if (info.autoSaveMaxConsecutive > 0)
                 text += QString(" (%1 of %2 days used)")
-                            .arg(info.autoSaveConsecutive)
+                            .arg(qMin(info.autoSaveConsecutive, info.autoSaveMaxConsecutive))
                             .arg(info.autoSaveMaxConsecutive);
             m_autoSaveStatusLabel->setText(text);
         }

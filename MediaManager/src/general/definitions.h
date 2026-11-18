@@ -63,6 +63,7 @@ struct StreakPendingDebt {
     QString unit;
     double baseAmount = 0.0;
     double debtAmount = 0.0;
+    double target = 0.0;   // normal target the debt is carried against
 };
 
 // Aggregated streak-save state used by the Stats panel and the at-risk checks.

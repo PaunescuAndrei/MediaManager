@@ -88,10 +88,12 @@ public:
     StreakPendingDebt getPendingStreakDebt(QDate today);
     bool insertStreakFreezeStock(int pricePaid);
     bool consumeStreakFreeze(QDate savedDate);
-    bool insertStreakAutoSave(QDate savedDate, const QString& unit, double baseAmount, double debtAmount);
+    bool insertStreakAutoSave(QDate savedDate, const QString& unit, double baseAmount, double debtAmount,
+        double target = 0.0);
     bool applyStreakAutoSave(QDate savedDate);
     bool resolveStreakAutoSave(QDate savedDate, bool paid);
     bool hasStreakSave(QDate savedDate);
+    bool isStreakDaySaved(QDate savedDate);
     double getWatchedSecondsOn(QDate date);
     int getCompletedVideosOn(QDate date);
     QVector<QPair<QString, int>> getTopAuthors(int limit, const QString& category);

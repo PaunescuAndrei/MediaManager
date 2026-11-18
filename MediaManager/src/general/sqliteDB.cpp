@@ -1542,7 +1542,7 @@ StreakPendingDebt sqliteDB::getPendingStreakDebt(QDate today)
     StreakPendingDebt debt;
     QSqlQuery query = QSqlQuery(this->db);
     query.prepare(QStringLiteral(
-        "SELECT saved_date, debt_unit, base_amount, debt_amount FROM streak_saves "
+        "SELECT saved_date, debt_unit, base_amount, debt_amount, debt_target FROM streak_saves "
         "WHERE kind = 'auto' AND status = 'pending' AND saved_date = ? "
         "ORDER BY id DESC LIMIT 1"));
     query.addBindValue(today.addDays(-1).toString(QStringLiteral("yyyy-MM-dd")));
@@ -1552,6 +1552,7 @@ StreakPendingDebt sqliteDB::getPendingStreakDebt(QDate today)
     debt.unit = query.value(1).toString();
     debt.baseAmount = query.value(2).toDouble();
     debt.debtAmount = query.value(3).toDouble();
+    debt.target = query.value(4).toDouble();
     return debt;
 }
 
@@ -1596,16 +1597,18 @@ bool sqliteDB::consumeStreakFreeze(QDate savedDate)
     return true;
 }
 
-bool sqliteDB::insertStreakAutoSave(QDate savedDate, const QString& unit, double baseAmount, double debtAmount)
+bool sqliteDB::insertStreakAutoSave(QDate savedDate, const QString& unit, double baseAmount, double debtAmount,
+    double target)
 {
     QSqlQuery query = QSqlQuery(this->db);
     query.prepare(QStringLiteral(
-        "INSERT OR IGNORE INTO streak_saves(saved_date, kind, status, debt_unit, base_amount, debt_amount) "
-        "VALUES(?, 'auto', 'pending', ?, ?, ?)"));
+        "INSERT OR IGNORE INTO streak_saves(saved_date, kind, status, debt_unit, base_amount, debt_amount, debt_target) "
+        "VALUES(?, 'auto', 'pending', ?, ?, ?, ?)"));
     query.addBindValue(savedDate.toString(QStringLiteral("yyyy-MM-dd")));
     query.addBindValue(unit);
     query.addBindValue(baseAmount);
     query.addBindValue(debtAmount);
+    query.addBindValue(target);
     if (!query.exec()) {
         if (qMainApp) {
             qMainApp->logger->log(QStringLiteral("Database Error at insertStreakAutoSave: %1").arg(query.lastError().text()), "Database", query.lastError().text());
@@ -1613,6 +1616,17 @@ bool sqliteDB::insertStreakAutoSave(QDate savedDate, const QString& unit, double
         return false;
     }
     return query.numRowsAffected() > 0;
+}
+
+bool sqliteDB::isStreakDaySaved(QDate savedDate)
+{
+    QSqlQuery query = QSqlQuery(this->db);
+    query.prepare(QStringLiteral(
+        "SELECT 1 FROM streak_saves WHERE saved_date = ? "
+        "AND status IN ('applied','pending','paid') LIMIT 1"));
+    query.addBindValue(savedDate.toString(QStringLiteral("yyyy-MM-dd")));
+    if (!query.exec()) return false;
+    return query.first();
 }
 
 bool sqliteDB::applyStreakAutoSave(QDate savedDate)
@@ -2493,6 +2507,7 @@ void sqliteDB::createTables() {
         "\"debt_unit\"     TEXT NOT NULL DEFAULT 'seconds' CHECK(debt_unit IN ('seconds','videos')),"
         "\"base_amount\"   REAL NOT NULL DEFAULT 0,"
         "\"debt_amount\"   REAL NOT NULL DEFAULT 0,"
+        "\"debt_target\"   REAL NOT NULL DEFAULT 0,"
         "\"price_paid\"    INTEGER NOT NULL DEFAULT 0,"
         "\"created_at\"    TEXT NOT NULL DEFAULT (datetime('now','localtime')),"
         "\"resolved_at\"   TEXT,"
@@ -2519,6 +2534,22 @@ void sqliteDB::createTables() {
     query.exec(idx_wh_session);
     query.exec(idx_wh_watched_at);
     query.exec(streak_saves);
+    // debt_target arrived after the first streak-save release; older databases get the
+    // column added, and their rows keep 0 so the target falls back to the chain.
+    {
+        QSqlQuery columns(this->db);
+        bool hasDebtTarget = false;
+        if (columns.exec(QStringLiteral("PRAGMA table_info(streak_saves)"))) {
+            while (columns.next()) {
+                if (columns.value(1).toString() == QStringLiteral("debt_target")) {
+                    hasDebtTarget = true;
+                    break;
+                }
+            }
+        }
+        if (!hasDebtTarget)
+            query.exec(QStringLiteral("ALTER TABLE streak_saves ADD COLUMN \"debt_target\" REAL NOT NULL DEFAULT 0"));
+    }
     query.exec(idx_ss_date);
     query.exec(idx_ss_status);
     query.exec(idx_ss_unique_day);

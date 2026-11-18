@@ -4838,18 +4838,26 @@ StreakSaveInfo MainWindow::getStreakSaveInfo()
         info.debtFromDate = pending.savedDate;
     }
 
-    // The stored requirement is what is left of the debt; carry mode credits the
-    // difference against the target the chain would have reached on its own.
-    if (pending.valid && config->get_bool("streak_debt_carry_progress")) {
-        const double mult = std::max(1.0, config->get_double("streak_auto_save_target_multiplier"));
-        const double inc = std::max(0.0, config->get_double("streak_auto_save_target_multiplier_increment"));
-        const double base = info.timeMode ? info.baseTargetSeconds : 1.0;
-        const double chainSteps = std::max(0, info.autoSaveConsecutive - 1);
-        const double target = info.timeMode
-            ? base * (mult + inc * chainSteps)
-            : std::ceil(base * (mult + inc * chainSteps));
+    // The stored requirement is what is left of the debt; a carried debt keeps its
+    // target, so the difference is the credit already banked. Rows written before
+    // debt_target existed fall back to the target the chain would have reached.
+    const bool sameUnit = pending.valid
+        && ((pending.unit == QStringLiteral("videos")) == !info.timeMode);
+    if (pending.valid && sameUnit && config->get_bool("streak_debt_carry_progress")) {
+        double target = pending.target;
+        if (target <= 0.0) {
+            const double mult = std::max(1.0, config->get_double("streak_auto_save_target_multiplier"));
+            const double inc = std::max(0.0, config->get_double("streak_auto_save_target_multiplier_increment"));
+            const double base = info.timeMode ? info.baseTargetSeconds : 1.0;
+            const double chainSteps = std::max(0, info.autoSaveConsecutive - 1);
+            target = info.timeMode
+                ? base * (mult + inc * chainSteps)
+                : std::ceil(base * (mult + inc * chainSteps));
+        }
         info.debtTarget = std::max(info.storedRequired, target);
-        info.debtCredited = std::max(0.0, info.debtTarget - info.storedRequired);
+        info.debtCredited = (info.debtTarget - info.storedRequired > 0.5)
+            ? info.debtTarget - info.storedRequired
+            : 0.0;
     }
 
     // Effective target = current base plus the stored requirement. When the mode was
@@ -5009,28 +5017,38 @@ void MainWindow::reconcileStreakSaves()
     auto insertAutoSaveFor = [&](QDate day) {
         const double effectiveMultiplier = std::max(1.0, multiplier + increment * autoConsecutive);
         if (timeMode) {
+            const double target = baseSeconds * effectiveMultiplier;
             return db->insertStreakAutoSave(day, QStringLiteral("seconds"), baseSeconds,
-                baseSeconds * (effectiveMultiplier - 1.0));
+                target - baseSeconds, target);
         }
-        const int requiredVideos = std::max(1, static_cast<int>(std::ceil(effectiveMultiplier)));
-        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0,
-            static_cast<double>(requiredVideos - 1));
+        const double target = std::max(1.0, std::ceil(effectiveMultiplier));
+        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0, target - 1.0, target);
     };
-    // A carried debt adds the increment to the outstanding requirement and takes off
-    // what the debt day actually got; the floor keeps a nearly cleared debt at the base.
+    // A carried debt keeps its target and grows it by the multiplier increment, then
+    // takes off what the debt day actually got; the floor keeps a nearly cleared debt at
+    // the base. Carry needs the stored unit to match the active mode.
     auto insertChainedAutoSaveFor = [&](QDate day, double watched, int completed,
                                         const StreakPendingDebt& pending) {
-        if (!carryProgress)
+        const bool sameUnit = (pending.unit == QStringLiteral("videos")) == !timeMode;
+        if (!carryProgress || !sameUnit)
             return insertAutoSaveFor(day);
         const double outstanding = pending.baseAmount + pending.debtAmount;
         if (timeMode) {
-            const double nextRequired = std::max(baseSeconds,
-                outstanding + baseSeconds * increment - watched);
+            const double previousTarget = pending.target > 0.0 ? pending.target : outstanding;
+            const double credit = std::max(0.0, previousTarget - outstanding);
+            const double nextTarget = previousTarget + baseSeconds * increment;
+            const double nextRequired = std::max(baseSeconds, nextTarget - credit - watched);
             return db->insertStreakAutoSave(day, QStringLiteral("seconds"), baseSeconds,
-                std::max(0.0, nextRequired - baseSeconds));
+                std::max(0.0, nextRequired - baseSeconds), nextTarget);
         }
-        const double nextVideos = std::max(1.0, std::ceil(outstanding + increment - completed));
-        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0, nextVideos - 1.0);
+        const double previousTarget = pending.target > 0.0
+            ? pending.target
+            : std::ceil(multiplier + increment * std::max(0, autoConsecutive - 1));
+        const double credit = std::max(0.0, previousTarget - outstanding);
+        const double nextTarget = std::ceil(previousTarget + increment);
+        const double nextRequired = std::max(1.0, nextTarget - credit - completed);
+        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0,
+            nextRequired - 1.0, nextTarget);
     };
 
     // A gap is only worth spending resources on when every day in it can be covered.
@@ -5074,7 +5092,10 @@ void MainWindow::reconcileStreakSaves()
                 autoConsecutive = 0;
                 // The freeze took the borrowed day over; this day still needs its own save.
             } else if (gapCoverable && autoSlotFree()
-                && insertChainedAutoSaveFor(day, watched, completed, pending)) {
+                && (insertChainedAutoSaveFor(day, watched, completed, pending)
+                    || db->isStreakDaySaved(day))) {
+                // A row for this day means an interrupted earlier run already saved it;
+                // the borrowed day is finished either way.
                 db->applyStreakAutoSave(pending.savedDate);
                 autoDays++;
                 autoConsecutive++;
@@ -5121,10 +5142,12 @@ void MainWindow::reconcileStreakSaves()
         }
 
         // 4) Auto save: one chain slot, target scaled by the multiplier and the chain position.
-        if (gapCoverable && autoSlotFree() && insertAutoSaveFor(day)) {
-            autoDays++;
-            autoConsecutive++;
-            continue;
+        if (gapCoverable && autoSlotFree()) {
+            if (insertAutoSaveFor(day) || db->isStreakDaySaved(day)) {
+                autoDays++;
+                autoConsecutive++;
+                continue;
+            }
         }
 
         // 5) Auto first is off, or the chain limit is spent: use a freeze if one is left.
@@ -5158,9 +5181,10 @@ void MainWindow::reconcileStreakSaves()
         // A broken chain is already reset in the database, so report where it stopped.
         const int chainUsed = qMax(1, info.autoSaveConsecutive > 0 ? info.autoSaveConsecutive : chainAtEnd);
         const int chainMax = info.autoSaveMaxConsecutive;
+        const int chainShown = chainMax > 0 ? qMin(chainUsed, chainMax) : chainUsed;
         const QString chainLine = (chainMax > 0)
-            ? QStringLiteral("%1 of %2 consecutive auto saves used.").arg(chainUsed).arg(chainMax)
-            : QStringLiteral("%1 consecutive auto saves used.").arg(chainUsed);
+            ? QStringLiteral("%1 of %2 consecutive auto saves used.").arg(chainShown).arg(chainMax)
+            : QStringLiteral("%1 consecutive auto saves used.").arg(chainShown);
         auto pluralCount = [](int n, const QString& singular, const QString& many) {
             return n == 1 ? singular : many.arg(n);
         };
@@ -5320,7 +5344,10 @@ void MainWindow::checkStreakAtRisk(double watchedTodaySec, int videosToday)
             ? std::max(0.0, static_cast<double>(static_cast<int>(std::lround(info.storedRequired)) - videosToday))
             : std::max(0.0, info.storedRequired - watchedTodaySec);
         const QString remaining = utils::formatStreakAmount(remainingAmount, info.debtUnit);
-        const int chainDays = qMax(1, info.autoSaveConsecutive);
+        const int chainDaysRaw = qMax(1, info.autoSaveConsecutive);
+        const int chainDays = info.autoSaveMaxConsecutive > 0
+            ? qMin(chainDaysRaw, info.autoSaveMaxConsecutive)
+            : chainDaysRaw;
         const bool chainExhausted = info.autoSaveMaxConsecutive > 0
             && chainDays >= info.autoSaveMaxConsecutive;
         const bool savesLeft = (info.autoSaveEnabled && !chainExhausted)

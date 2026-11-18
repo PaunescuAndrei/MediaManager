@@ -1634,7 +1634,7 @@ QPair<QString, QString> sqliteDB::getStreakSaveKindStatus(QDate savedDate)
     QSqlQuery query = QSqlQuery(this->db);
     query.prepare(QStringLiteral(
         "SELECT kind, status FROM streak_saves WHERE saved_date = ? "
-        "AND status IN ('applied','pending','paid') LIMIT 1"));
+        "AND status IN ('applied','pending','paid') ORDER BY id DESC LIMIT 1"));
     query.addBindValue(savedDate.toString(QStringLiteral("yyyy-MM-dd")));
     if (!query.exec() || !query.first()) return {};
     return { query.value(0).toString(), query.value(1).toString() };

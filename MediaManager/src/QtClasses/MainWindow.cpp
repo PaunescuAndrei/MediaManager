@@ -5092,19 +5092,24 @@ void MainWindow::reconcileStreakSaves()
                 freezesUsed++;
                 autoConsecutive = 0;
                 // The freeze took the borrowed day over; this day still needs its own save.
-            } else if (gapCoverable && autoSlotFree()) {
-                db->db.transaction();
+            } else if (gapCoverable && autoSlotFree() && db->db.transaction()) {
                 const bool wrote = insertChainedAutoSaveFor(day, watched, completed, pending);
                 const bool saved = wrote || db->isStreakDaySaved(day);
-                if (saved && db->applyStreakAutoSave(pending.savedDate)) {
-                    db->db.commit();
+                const bool applied = saved && db->applyStreakAutoSave(pending.savedDate);
+                if (applied && db->db.commit()) {
                     autoDays++;
                     autoConsecutive++;
                     continue;
                 }
+                // A commit that failed must not advance the chain; roll back and let the
+                // freeze branch below take the borrowed day over.
                 db->db.rollback();
-                // The pair could not be written; a freeze below can still take the
-                // borrowed day over.
+                if (qMainApp && qMainApp->logger) {
+                    qMainApp->logger->log(
+                        QStringLiteral("Streak chain write rolled back for %1")
+                            .arg(day.toString(QStringLiteral("yyyy-MM-dd"))),
+                        "Stats");
+                }
             } else if (gapCoverable && !freezeForDebt && freezeAvailable()
                 && db->consumeStreakFreeze(pending.savedDate)) {
                 freezesUsed++;
@@ -5184,9 +5189,14 @@ void MainWindow::reconcileStreakSaves()
         break;
     }
 
+    // One atomic end-of-run state: a crash between the watermark and the chain counter
+    // would either suppress the replay or leave the chain one slot too generous.
+    const bool endStateTransaction = db->db.transaction();
     db->setMainInfoValue("streak_last_processed_date", "ALL", yesterday.toString("yyyy-MM-dd"));
     db->setMainInfoValue("streak_auto_save_consecutive", "ALL", QString::number(autoConsecutive));
     db->setMainInfoValue("streak_freeze_consecutive", "ALL", QString::number(freezeConsecutive));
+    if (endStateTransaction && !db->db.commit())
+        db->db.rollback();
     this->streakReconcileDate = today;
 
     const int daysCovered = freezeDays + autoDays;

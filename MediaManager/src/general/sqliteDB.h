@@ -94,6 +94,7 @@ public:
     bool resolveStreakAutoSave(QDate savedDate, bool paid);
     bool hasStreakSave(QDate savedDate);
     bool isStreakDaySaved(QDate savedDate);
+    QPair<QString, QString> getStreakSaveKindStatus(QDate savedDate);
     double getWatchedSecondsOn(QDate date);
     int getCompletedVideosOn(QDate date);
     QVector<QPair<QString, int>> getTopAuthors(int limit, const QString& category);

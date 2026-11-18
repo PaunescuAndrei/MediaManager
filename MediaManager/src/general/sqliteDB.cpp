@@ -1629,6 +1629,17 @@ bool sqliteDB::isStreakDaySaved(QDate savedDate)
     return query.first();
 }
 
+QPair<QString, QString> sqliteDB::getStreakSaveKindStatus(QDate savedDate)
+{
+    QSqlQuery query = QSqlQuery(this->db);
+    query.prepare(QStringLiteral(
+        "SELECT kind, status FROM streak_saves WHERE saved_date = ? "
+        "AND status IN ('applied','pending','paid') LIMIT 1"));
+    query.addBindValue(savedDate.toString(QStringLiteral("yyyy-MM-dd")));
+    if (!query.exec() || !query.first()) return {};
+    return { query.value(0).toString(), query.value(1).toString() };
+}
+
 bool sqliteDB::applyStreakAutoSave(QDate savedDate)
 {
     // A chained auto save hands its debt to the next day's row; this day stays a
@@ -2547,8 +2558,28 @@ void sqliteDB::createTables() {
                 }
             }
         }
-        if (!hasDebtTarget)
-            query.exec(QStringLiteral("ALTER TABLE streak_saves ADD COLUMN \"debt_target\" REAL NOT NULL DEFAULT 0"));
+        if (!hasDebtTarget) {
+            if (!query.exec(QStringLiteral("ALTER TABLE streak_saves ADD COLUMN \"debt_target\" REAL NOT NULL DEFAULT 0"))) {
+                if (qMainApp) {
+                    qMainApp->logger->log(QStringLiteral("Database Error adding streak_saves.debt_target: %1")
+                        .arg(query.lastError().text()), "Database", query.lastError().text());
+                }
+            }
+            bool repaired = false;
+            QSqlQuery recheck(this->db);
+            if (recheck.exec(QStringLiteral("PRAGMA table_info(streak_saves)"))) {
+                while (recheck.next()) {
+                    if (recheck.value(1).toString() == QStringLiteral("debt_target")) {
+                        repaired = true;
+                        break;
+                    }
+                }
+            }
+            // Without the column every streak debt query fails, so this cannot stay silent.
+            if (!repaired && qMainApp) {
+                qMainApp->showErrorMessage(QStringLiteral("Could not add streak_saves.debt_target; streak debts may not load."));
+            }
+        }
     }
     query.exec(idx_ss_date);
     query.exec(idx_ss_status);

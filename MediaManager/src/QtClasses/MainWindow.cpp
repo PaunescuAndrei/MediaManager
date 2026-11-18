@@ -5033,18 +5033,19 @@ void MainWindow::reconcileStreakSaves()
         if (!carryProgress || !sameUnit)
             return insertAutoSaveFor(day);
         const double outstanding = pending.baseAmount + pending.debtAmount;
+        // Rows written before debt_target existed recover it from the chain; a carried
+        // row keeps the next target growing from the one it was created with.
+        const double chainTarget = timeMode
+            ? baseSeconds * (multiplier + increment * std::max(0, autoConsecutive - 1))
+            : std::ceil(multiplier + increment * std::max(0, autoConsecutive - 1));
+        const double previousTarget = pending.target > 0.0 ? pending.target : chainTarget;
+        const double credit = std::max(0.0, previousTarget - outstanding);
         if (timeMode) {
-            const double previousTarget = pending.target > 0.0 ? pending.target : outstanding;
-            const double credit = std::max(0.0, previousTarget - outstanding);
             const double nextTarget = previousTarget + baseSeconds * increment;
             const double nextRequired = std::max(baseSeconds, nextTarget - credit - watched);
             return db->insertStreakAutoSave(day, QStringLiteral("seconds"), baseSeconds,
                 std::max(0.0, nextRequired - baseSeconds), nextTarget);
         }
-        const double previousTarget = pending.target > 0.0
-            ? pending.target
-            : std::ceil(multiplier + increment * std::max(0, autoConsecutive - 1));
-        const double credit = std::max(0.0, previousTarget - outstanding);
         const double nextTarget = std::ceil(previousTarget + increment);
         const double nextRequired = std::max(1.0, nextTarget - credit - completed);
         return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0,
@@ -5091,15 +5092,19 @@ void MainWindow::reconcileStreakSaves()
                 freezesUsed++;
                 autoConsecutive = 0;
                 // The freeze took the borrowed day over; this day still needs its own save.
-            } else if (gapCoverable && autoSlotFree()
-                && (insertChainedAutoSaveFor(day, watched, completed, pending)
-                    || db->isStreakDaySaved(day))) {
-                // A row for this day means an interrupted earlier run already saved it;
-                // the borrowed day is finished either way.
-                db->applyStreakAutoSave(pending.savedDate);
-                autoDays++;
-                autoConsecutive++;
-                continue;
+            } else if (gapCoverable && autoSlotFree()) {
+                db->db.transaction();
+                const bool wrote = insertChainedAutoSaveFor(day, watched, completed, pending);
+                const bool saved = wrote || db->isStreakDaySaved(day);
+                if (saved && db->applyStreakAutoSave(pending.savedDate)) {
+                    db->db.commit();
+                    autoDays++;
+                    autoConsecutive++;
+                    continue;
+                }
+                db->db.rollback();
+                // The pair could not be written; a freeze below can still take the
+                // borrowed day over.
             } else if (gapCoverable && !freezeForDebt && freezeAvailable()
                 && db->consumeStreakFreeze(pending.savedDate)) {
                 freezesUsed++;
@@ -5133,6 +5138,21 @@ void MainWindow::reconcileStreakSaves()
             continue;
         }
 
+        // A day an interrupted earlier run already saved must not spend another freeze
+        // or chain slot; only the chain position is restored.
+        const QPair<QString, QString> existingSave = db->getStreakSaveKindStatus(day);
+        if (!existingSave.first.isEmpty()) {
+            if (existingSave.first == QStringLiteral("auto")) {
+                if (existingSave.second == QStringLiteral("paid"))
+                    autoConsecutive = 0;
+                else
+                    autoConsecutive++;
+            } else {
+                autoConsecutive = 0;
+            }
+            continue;
+        }
+
         // 3) A freeze is the cleanest save: no debt, and it ends the auto chain.
         if (gapCoverable && freezeFirst && freezeAvailable() && db->consumeStreakFreeze(day)) {
             freezesUsed++;
@@ -5142,12 +5162,10 @@ void MainWindow::reconcileStreakSaves()
         }
 
         // 4) Auto save: one chain slot, target scaled by the multiplier and the chain position.
-        if (gapCoverable && autoSlotFree()) {
-            if (insertAutoSaveFor(day) || db->isStreakDaySaved(day)) {
-                autoDays++;
-                autoConsecutive++;
-                continue;
-            }
+        if (gapCoverable && autoSlotFree() && insertAutoSaveFor(day)) {
+            autoDays++;
+            autoConsecutive++;
+            continue;
         }
 
         // 5) Auto first is off, or the chain limit is spent: use a freeze if one is left.

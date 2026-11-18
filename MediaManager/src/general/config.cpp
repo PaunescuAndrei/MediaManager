@@ -261,6 +261,7 @@ void Config::init_defaults() {
 		{"streak_auto_save_target_multiplier", "2.0"},
 		{"streak_auto_save_target_multiplier_increment", "1.0"},
 		{"streak_auto_save_max_consecutive", "0"},
+		{"streak_debt_carry_progress", "False"},
 		{"streak_freeze_enabled", "True"},
 		{"streak_freeze_base_price", "10"},
 		{"streak_freeze_price_increment", "10"},

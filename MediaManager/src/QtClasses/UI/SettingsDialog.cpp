@@ -410,6 +410,14 @@ void SettingsDialog::setupStreaksPage(MainWindow* mw)
         config->get("streak_auto_save_max_consecutive").toInt(),
         streakAutoSaveMaxConsecutiveSpinBox);
 
+    streakDebtCarryProgressCheckBox = new QCheckBox("Carry partial progress into a debt");
+    streakDebtCarryProgressCheckBox->setToolTip(
+        "What you watched on a short debt day is credited against the next day's debt (time mode banks minutes, "
+        "completed-video mode banks videos), and the multiplier increment is still added. "
+        "Only debt days are cumulative; the normal daily target never carries over.");
+    setupCheckBox(streakDebtCarryProgressCheckBox, "streak_debt_carry_progress", mw);
+    savesLayout->addWidget(streakDebtCarryProgressCheckBox);
+
     streakFreezeEnabled = new QCheckBox("Enable purchasable freezes");
     streakFreezeEnabled->setToolTip("Buy freezes with counter points; a freeze covers a missed day with no debt.");
     setupCheckBox(streakFreezeEnabled, "streak_freeze_enabled", mw);
@@ -441,6 +449,7 @@ void SettingsDialog::setupStreaksPage(MainWindow* mw)
         streakAutoSaveMultiplierSpinBox->setEnabled(autoOn);
         streakAutoSaveMultiplierIncrementSpinBox->setEnabled(autoOn);
         streakAutoSaveMaxConsecutiveSpinBox->setEnabled(autoOn);
+        streakDebtCarryProgressCheckBox->setEnabled(autoOn);
         const bool freezeOn = master && streakFreezeEnabled->isChecked();
         streakFreezeBasePriceSpinBox->setEnabled(freezeOn);
         streakFreezePriceIncrementSpinBox->setEnabled(freezeOn);

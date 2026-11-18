@@ -78,6 +78,7 @@ public:
     QDoubleSpinBox* streakAutoSaveMultiplierSpinBox = nullptr;
     QDoubleSpinBox* streakAutoSaveMultiplierIncrementSpinBox = nullptr;
     QSpinBox* streakAutoSaveMaxConsecutiveSpinBox = nullptr;
+    QCheckBox* streakDebtCarryProgressCheckBox = nullptr;
     QCheckBox* streakFreezeEnabled = nullptr;
     QSpinBox* streakFreezeBasePriceSpinBox = nullptr;
     QSpinBox* streakFreezePriceIncrementSpinBox = nullptr;

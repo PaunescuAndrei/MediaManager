@@ -83,6 +83,8 @@ struct StreakSaveInfo {
     QString debtUnit;                  // "seconds" | "videos"; empty if no pending debt
     double debtBaseAmount = 0.0;       // base requirement captured when the debt was created
     double debtAmount = 0.0;
+    double debtTarget = 0.0;           // normal escalated target, progress shown against it
+    double debtCredited = 0.0;         // part of that target already banked (carry mode)
     double storedRequired = 0.0;       // base_amount + debt_amount
     QDate debtFromDate;
     double effectiveTargetSeconds = 0.0;

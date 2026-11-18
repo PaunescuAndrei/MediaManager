@@ -1056,6 +1056,18 @@ QString utils::formatStreakRequirement(double baseAmount, double debtAmount, con
 		.arg(formatStreakAmount(debtAmount, unit, true));
 }
 
+QString utils::formatStreakProgress(double creditedAmount, double targetAmount, const QString& unit)
+{
+	if (unit == QStringLiteral("videos")) {
+		return QStringLiteral("%1 / %2 videos")
+			.arg(std::max(0, static_cast<int>(std::lround(creditedAmount))))
+			.arg(std::max(0, static_cast<int>(std::lround(targetAmount))));
+	}
+	return QStringLiteral("%1 / %2")
+		.arg(formatDurationHuman(std::max(0.0, creditedAmount)))
+		.arg(formatDurationHuman(std::max(0.0, targetAmount)));
+}
+
 bool utils::hiddenCheck(QStringList &settings) {
 	return settings.length() > 1;
 }

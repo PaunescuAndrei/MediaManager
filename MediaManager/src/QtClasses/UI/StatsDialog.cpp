@@ -593,7 +593,9 @@ void StatsDialog::refreshStreakProtection()
             const double baseMult = m_app->config->get_double("streak_auto_save_target_multiplier");
             const double inc = m_app->config->get_double("streak_auto_save_target_multiplier_increment");
             const double nextMult = std::max(1.0, baseMult + inc * info.autoSaveConsecutive);
-            QString text = QString("On — next miss needs %1x target").arg(nextMult, 0, 'f', 1);
+            QString text = m_app->config->get_bool("streak_debt_carry_progress")
+                ? QStringLiteral("On — debt progress carries over")
+                : QString("On — next miss needs %1x target").arg(nextMult, 0, 'f', 1);
             if (info.autoSaveMaxConsecutive > 0)
                 text += QString(" (%1 of %2 days used)")
                             .arg(info.autoSaveConsecutive)
@@ -604,8 +606,9 @@ void StatsDialog::refreshStreakProtection()
 
     if (m_debtLabel) {
         if (!info.debtUnit.isEmpty() && info.debtAmount > 0.0) {
-            const QString requirement = utils::formatStreakRequirement(
-                info.debtBaseAmount, info.debtAmount, info.debtUnit);
+            const QString requirement = info.debtCredited > 0.0
+                ? utils::formatStreakProgress(info.debtCredited, info.debtTarget, info.debtUnit)
+                : utils::formatStreakRequirement(info.debtBaseAmount, info.debtAmount, info.debtUnit);
             if (info.debtPaidToday) {
                 m_debtLabel->setText(QString("%1 — paid, target met").arg(requirement));
                 m_debtLabel->setStyleSheet(QString());

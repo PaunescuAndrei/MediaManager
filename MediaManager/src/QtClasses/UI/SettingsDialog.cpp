@@ -350,8 +350,9 @@ void SettingsDialog::setupStreaksPage(MainWindow* mw)
 
     streakAutoSaveEnabled = new QCheckBox("Auto save a missed day (adds a debt to the next day)");
     streakAutoSaveEnabled->setToolTip(
-        "A missed day is saved automatically, but the next day's target is multiplied. "
-        "Time mode multiplies minutes; completed-video mode multiplies the 1-video base.");
+        "A missed or short day is saved automatically and its debt moves to the next day. "
+        "Each consecutive save raises the target by the multiplier increment until the cap is hit. "
+        "Time mode measures minutes; completed-video mode counts the 1-video base.");
     setupCheckBox(streakAutoSaveEnabled, "streak_auto_save_enabled", mw);
     savesLayout->addWidget(streakAutoSaveEnabled);
 
@@ -403,7 +404,8 @@ void SettingsDialog::setupStreaksPage(MainWindow* mw)
         config->get_double("streak_auto_save_target_multiplier_increment"),
         streakAutoSaveMultiplierIncrementSpinBox);
     addIntRow("Max consecutive auto saves:",
-        "0 = unlimited. After this many consecutive auto saves, the next miss breaks the streak.",
+        "0 = unlimited. Every missed or short day spends one slot and adds the increment to the next target. "
+        "Once all slots are spent, the next miss breaks the streak.",
         0, 99, 1,
         config->get("streak_auto_save_max_consecutive").toInt(),
         streakAutoSaveMaxConsecutiveSpinBox);

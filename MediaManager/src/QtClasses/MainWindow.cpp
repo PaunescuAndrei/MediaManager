@@ -4946,6 +4946,7 @@ void MainWindow::reconcileStreakSaves()
     const double baseSeconds = timeMode
         ? config->get("streak_daily_time_target_minutes").toInt() * 60.0
         : 0.0;
+    const double streakThreshold = timeMode ? baseSeconds : 0.0;
     const double multiplier = std::max(1.0, config->get_double("streak_auto_save_target_multiplier"));
     const double increment = std::max(0.0, config->get_double("streak_auto_save_target_multiplier_increment"));
     const int maxConsecutive = qMax(0, config->get("streak_auto_save_max_consecutive").toInt());
@@ -4969,59 +4970,104 @@ void MainWindow::reconcileStreakSaves()
     int autoConsecutive = qMax(0, db->getMainInfoValue("streak_auto_save_consecutive", "ALL", "0").toInt());
     int freezeConsecutive = qMax(0, db->getMainInfoValue("streak_freeze_consecutive", "ALL", "0").toInt());
     int freezesUsed = 0;
-    int autoSavesApplied = 0;
+    int freezeDays = 0;
+    int autoDays = 0;
+    int debtsPaid = 0;
+    int chainAtEnd = autoConsecutive;
+    int lostDays = 0;
     bool failure = false;
     bool streakBroken = false;
+    QDate failedDebtDate;
+    QString failedDebtUnit;
+    double failedRequired = 0.0;
 
-    // Every missed day needs one save, and the newest one may still be carried as a debt
-    // payable today. A gap wider than that ends the streak regardless, so its freezes are
-    // kept rather than spent on the oldest missed days.
+    // One chain slot covers one day that needs saving, and it can also carry an
+    // outstanding debt onto the next day instead of breaking the streak on the spot.
+    auto autoSlotFree = [&]() {
+        return autoEnabled && (maxConsecutive <= 0 || autoConsecutive < maxConsecutive);
+    };
+    auto freezeAvailable = [&]() {
+        return freezeEnabled && maxStock > 0 && db->getStreakFreezeStock() > 0;
+    };
+    auto insertAutoSaveFor = [&](QDate day) {
+        const double effectiveMultiplier = std::max(1.0, multiplier + increment * autoConsecutive);
+        if (timeMode) {
+            return db->insertStreakAutoSave(day, QStringLiteral("seconds"), baseSeconds,
+                baseSeconds * (effectiveMultiplier - 1.0));
+        }
+        const int requiredVideos = std::max(1, static_cast<int>(std::ceil(effectiveMultiplier)));
+        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0,
+            static_cast<double>(requiredVideos - 1));
+    };
+
+    // A gap is only worth spending resources on when every day in it can be covered.
     const bool openDebt = db->getPendingStreakDebt(watermark.addDays(1)).valid;
     const int daysToCover = watermark.daysTo(yesterday) + (openDebt ? 1 : 0);
-    const int daysCoverable = ((freezeEnabled && maxStock > 0) ? db->getStreakFreezeStock() : 0)
-        + ((autoEnabled && (maxConsecutive <= 0 || autoConsecutive < maxConsecutive)) ? 1 : 0);
+    const int freezeStockAtStart = (freezeEnabled && maxStock > 0) ? db->getStreakFreezeStock() : 0;
+    const int slotsLeft = autoEnabled
+        ? ((maxConsecutive <= 0) ? daysToCover : qMax(0, maxConsecutive - autoConsecutive))
+        : 0;
+    const int daysCoverable = freezeStockAtStart + slotsLeft;
     const bool gapCoverable = daysToCover <= daysCoverable;
 
     for (QDate day = watermark.addDays(1); day <= yesterday; day = day.addDays(1)) {
         const double watched = db->getWatchedSecondsOn(day);
         const int completed = db->getCompletedVideosOn(day);
+        const bool baseMet = timeMode ? (watched >= baseSeconds) : (completed >= 1);
 
-        // 1) Resolve a pending auto save whose requirement was due on this day.
+        // 1) A debt carried by an earlier auto save is due on this day.
         const StreakPendingDebt pending = db->getPendingStreakDebt(day);
-        const bool debtDue = pending.valid;
-        bool debtCovered = false;
         if (pending.valid) {
             const double storedRequired = pending.baseAmount + pending.debtAmount;
-            const bool meetsStored = (pending.unit == QStringLiteral("videos"))
+            const bool storedMet = (pending.unit == QStringLiteral("videos"))
                 ? (completed >= static_cast<int>(std::lround(storedRequired)))
                 : (watched >= storedRequired);
-            const bool meetsBase = timeMode ? (watched >= baseSeconds) : (completed >= 1);
-            if (meetsStored && meetsBase) {
+            if (storedMet && baseMet) {
                 db->resolveStreakAutoSave(pending.savedDate, true);
-            } else if (gapCoverable && freezeEnabled && maxStock > 0
-                && db->consumeStreakFreeze(pending.savedDate)) {
-                // The freeze takes the borrowed day over, debt record included; the day
-                // being processed is a different day and still needs its own save below.
+                debtsPaid++;
+                autoConsecutive = 0;
+                continue;
+            }
+            if (!saveEnabled) {
+                db->resolveStreakAutoSave(pending.savedDate, false);
+                autoConsecutive = 0;
+                continue;
+            }
+            // A freeze wipes the debt out; otherwise it rolls into a new auto save for
+            // this day until the consecutive limit is spent.
+            const bool freezeForDebt = freezeFirst && freezeAvailable();
+            if (gapCoverable && freezeForDebt && db->consumeStreakFreeze(pending.savedDate)) {
                 freezesUsed++;
                 autoConsecutive = 0;
-                debtCovered = true;
+                // The freeze took the borrowed day over; this day still needs its own save.
+            } else if (gapCoverable && autoSlotFree() && insertAutoSaveFor(day)) {
+                db->applyStreakAutoSave(pending.savedDate);
+                autoDays++;
+                autoConsecutive++;
+                continue;
+            } else if (gapCoverable && !freezeForDebt && freezeAvailable()
+                && db->consumeStreakFreeze(pending.savedDate)) {
+                freezesUsed++;
+                autoConsecutive = 0;
             } else {
+                chainAtEnd = autoConsecutive;
+                // Measure the run while the borrowed day still counts as saved.
+                lostDays = db->getStreakRunEndingAt(day, streakThreshold);
+                if (lostDays == 0)
+                    lostDays = db->getStreakRunEndingAt(day.addDays(-1), streakThreshold);
                 db->resolveStreakAutoSave(pending.savedDate, false);
                 autoConsecutive = 0;
                 failure = true;
+                failedDebtDate = pending.savedDate;
+                failedDebtUnit = pending.unit;
+                failedRequired = storedRequired;
                 break;
             }
         }
 
-        // 2) Does the completed day qualify at the base requirement?
-        const bool qualifies = timeMode ? (watched >= baseSeconds) : (completed >= 1);
-        if (qualifies) {
-            // A day that only pays a debt does not reset the chains; a day a freeze
-            // took the debt over for does.
-            if (!debtDue || debtCovered) {
-                autoConsecutive = 0;
-                freezeConsecutive = 0;
-            }
+        // 2) A day that meets the base target leaves the chain and the debt behind.
+        if (baseMet) {
+            autoConsecutive = 0;
             continue;
         }
 
@@ -5032,44 +5078,32 @@ void MainWindow::reconcileStreakSaves()
             continue;
         }
 
-        // 3) A freeze is the cleanest save; consume it first by default.
-        if (gapCoverable && freezeEnabled && maxStock > 0 && freezeFirst && db->getStreakFreezeStock() > 0) {
-            if (db->consumeStreakFreeze(day)) {
-                freezesUsed++;
-                autoConsecutive = 0; // a freeze-covered day breaks the auto-save chain
-                continue;
-            }
+        // 3) A freeze is the cleanest save: no debt, and it ends the auto chain.
+        if (gapCoverable && freezeFirst && freezeAvailable() && db->consumeStreakFreeze(day)) {
+            freezesUsed++;
+            freezeDays++;
+            autoConsecutive = 0;
+            continue;
         }
 
-        // 4) Auto save: apply the multiplier to the current base unit.
-        if (gapCoverable && autoEnabled && (maxConsecutive <= 0 || autoConsecutive < maxConsecutive)) {
-            const double effectiveMultiplier = std::max(1.0, multiplier + increment * autoConsecutive);
-            bool applied = false;
-            if (timeMode) {
-                const double debt = baseSeconds * (effectiveMultiplier - 1.0);
-                applied = db->insertStreakAutoSave(day, "seconds", baseSeconds, debt);
-            } else {
-                const int requiredVideos = std::max(1, static_cast<int>(std::ceil(effectiveMultiplier)));
-                const double debt = static_cast<double>(requiredVideos - 1);
-                applied = db->insertStreakAutoSave(day, "videos", 1.0, debt);
-            }
-            if (applied) {
-                autoSavesApplied++;
-                autoConsecutive++;
-                continue;
-            }
+        // 4) Auto save: one chain slot, target scaled by the multiplier and the chain position.
+        if (gapCoverable && autoSlotFree() && insertAutoSaveFor(day)) {
+            autoDays++;
+            autoConsecutive++;
+            continue;
         }
 
-        // 5) Priority disabled, or auto debt unavailable: use a freeze if one is left.
-        if (gapCoverable && freezeEnabled && maxStock > 0 && db->getStreakFreezeStock() > 0) {
-            if (db->consumeStreakFreeze(day)) {
-                freezesUsed++;
-                autoConsecutive = 0;
-                continue;
-            }
+        // 5) Auto first is off, or the chain limit is spent: use a freeze if one is left.
+        if (gapCoverable && freezeAvailable() && db->consumeStreakFreeze(day)) {
+            freezesUsed++;
+            freezeDays++;
+            autoConsecutive = 0;
+            continue;
         }
 
         // 6) Nothing can save this day: the streak ends here.
+        chainAtEnd = autoConsecutive;
+        lostDays = db->getStreakRunEndingAt(day.addDays(-1), streakThreshold);
         autoConsecutive = 0;
         streakBroken = true;
         break;
@@ -5080,66 +5114,101 @@ void MainWindow::reconcileStreakSaves()
     db->setMainInfoValue("streak_freeze_consecutive", "ALL", QString::number(freezeConsecutive));
     this->streakReconcileDate = today;
 
-    // One aggregated notification per reconciliation (the notification type is gated by config).
-    if ((freezesUsed > 0 || autoSavesApplied > 0 || failure || streakBroken)
+    const int daysCovered = freezeDays + autoDays;
+    if ((daysCovered > 0 || freezesUsed > 0 || debtsPaid > 0 || failure || streakBroken)
         && config->get_bool("notification_streak_saved_enabled")) {
         const int thresholdSec = timeMode ? static_cast<int>(baseSeconds) : 0;
         const WatchStreak streak = db->getWatchStreak(thresholdSec);
-        StreakSaveInfo info = this->getStreakSaveInfo();
+        const StreakSaveInfo info = this->getStreakSaveInfo();
+        const int streakDays = streak.currentStreak;
+        // A broken chain is already reset in the database, so report where it stopped.
+        const int chainUsed = qMax(1, info.autoSaveConsecutive > 0 ? info.autoSaveConsecutive : chainAtEnd);
+        const int chainMax = info.autoSaveMaxConsecutive;
+        const QString chainLine = (chainMax > 0)
+            ? QStringLiteral("%1 of %2 consecutive auto saves used.").arg(chainUsed).arg(chainMax)
+            : QStringLiteral("%1 consecutive auto saves used.").arg(chainUsed);
+        auto pluralCount = [](int n, const QString& singular, const QString& many) {
+            return n == 1 ? singular : many.arg(n);
+        };
+
+        const int endedDays = lostDays > 0 ? lostDays : streakDays;
 
         if (failure) {
-            this->notificationManager->showStreakSaved(
-                QStringLiteral("STREAK SAVE FAILED"),
-                QStringLiteral("The auto-save debt wasn't met.\nYour streak ended."),
-                true);
+            QString body = QStringLiteral(
+                "Your %1-day streak ended.\nThe %2 debt from %3 wasn't met.")
+                .arg(endedDays)
+                .arg(utils::formatStreakAmount(failedRequired, failedDebtUnit))
+                .arg(failedDebtDate.toString(QStringLiteral("d MMM")));
+            body += QStringLiteral("\n") + ((chainMax > 0 && chainUsed >= chainMax)
+                ? QStringLiteral("All %1 consecutive auto saves were used.").arg(chainMax)
+                : QStringLiteral("No auto save or freeze was left to cover it."));
+            this->notificationManager->showStreakSaved(QStringLiteral("STREAK ENDED"), body, true);
         } else if (streakBroken) {
-            const QString body = (freezesUsed > 0)
-                ? QStringLiteral("%1 freeze(s) covered earlier days.\nThe streak ended when no save was left.")
-                    .arg(freezesUsed)
-                : QStringLiteral("A missed day couldn't be saved.\nYour streak ended.");
-            this->notificationManager->showStreakSaved(
-                QStringLiteral("STREAK ENDED"),
-                body,
-                true);
+            QString body = QStringLiteral("Your %1-day streak ended.\nA missed or short day couldn't be saved.").arg(endedDays);
+            if (daysCovered > 0)
+                body += QStringLiteral("\n%1 day(s) earlier in the gap were covered.").arg(daysCovered);
+            if (!saveEnabled)
+                body += QStringLiteral("\nStreak saves were off.");
+            else if (!gapCoverable)
+                body += QStringLiteral("\nThe gap needed %1 day(s) of saves; only %2 were available "
+                    "(%3 auto save slot(s), %4 freeze(s)).")
+                    .arg(daysToCover).arg(daysCoverable).arg(slotsLeft).arg(freezeStockAtStart);
+            else if (chainMax > 0 && chainUsed >= chainMax)
+                body += QStringLiteral("\nAll %1 consecutive auto saves were used.").arg(chainMax);
+            else
+                body += QStringLiteral("\nNo freezes were left.");
+            this->notificationManager->showStreakSaved(QStringLiteral("STREAK ENDED"), body, true);
         } else if (!info.debtUnit.isEmpty() && info.debtAmount > 0.0) {
-            const double baseAtSave = info.storedRequired - info.debtAmount;
-            const QString requirement = utils::formatStreakRequirement(baseAtSave, info.debtAmount, info.debtUnit);
-            this->notificationManager->showStreakSaved(
-                QStringLiteral("STREAK IN DEBT"),
-                QStringLiteral("You missed a day.\nYour %1-day streak is on borrowed time.\nToday needs %2 or it ends at midnight.")
-                    .arg(streak.currentStreak)
-                    .arg(requirement),
-                true);
-        } else if (!info.debtUnit.isEmpty() && info.debtPaidToday) {
-            this->notificationManager->showStreakSaved(
-                QStringLiteral("Streak Saved"),
-                QStringLiteral("An auto save covered a missed day.\nIts debt was already paid today."),
-                false);
-        } else if (freezesUsed > 0 && autoSavesApplied > 0) {
-            this->notificationManager->showStreakSaved(
-                QStringLiteral("Streak Saved"),
-                QStringLiteral("%1 freeze(s) and %2 auto save(s) covered your absence.\n%3-day streak kept.")
-                    .arg(freezesUsed)
-                    .arg(autoSavesApplied)
-                    .arg(streak.currentStreak),
-                false);
+            const QString requirement = utils::formatStreakRequirement(
+                info.debtBaseAmount, info.debtAmount, info.debtUnit);
+            QString body = QStringLiteral(
+                "You fell short on %1.\nYour %2-day streak is on borrowed time.\nToday needs %3.\n%4")
+                .arg(pluralCount(chainUsed, QStringLiteral("1 day"), QStringLiteral("%1 days")))
+                .arg(streakDays)
+                .arg(requirement)
+                .arg(chainLine);
+            if (chainMax > 0) {
+                const int left = qMax(0, chainMax - chainUsed);
+                const bool freezeLeft = info.freezeEnabled && info.freezeStock > 0;
+                if (left > 0)
+                    body += QStringLiteral("\n%1 left before a miss ends it.")
+                        .arg(pluralCount(left, QStringLiteral("1 auto save"), QStringLiteral("%1 auto saves")));
+                else if (freezeLeft)
+                    body += QStringLiteral("\nNo auto saves left — the next miss needs a freeze.");
+                else
+                    body += QStringLiteral("\nNo auto saves left — a miss now ends it.");
+            }
+            this->notificationManager->showStreakSaved(QStringLiteral("STREAK IN DEBT"), body, true);
+        } else if (daysCovered > 0) {
+            QString how;
+            if (freezeDays > 0 && autoDays > 0)
+                how = QStringLiteral("%1 and %2")
+                    .arg(pluralCount(freezeDays, QStringLiteral("a freeze"), QStringLiteral("%1 freezes")))
+                    .arg(pluralCount(autoDays, QStringLiteral("an auto save"), QStringLiteral("%1 auto saves")));
+            else if (freezeDays > 0)
+                how = pluralCount(freezeDays, QStringLiteral("a freeze"), QStringLiteral("%1 freezes"));
+            else
+                how = pluralCount(autoDays, QStringLiteral("an auto save"), QStringLiteral("%1 auto saves"));
+            QString body = QStringLiteral("Saved %1 with %2.\n%3-day streak kept.")
+                .arg(pluralCount(daysCovered, QStringLiteral("a day"), QStringLiteral("%1 days")))
+                .arg(how)
+                .arg(streakDays);
+            if (freezesUsed > freezeDays)
+                body += QStringLiteral("\n%1 freeze(s) also cleared a carried debt.").arg(freezesUsed - freezeDays);
+            if (debtsPaid > 0)
+                body += QStringLiteral("\nA carried debt was paid too.");
+            this->notificationManager->showStreakSaved(QStringLiteral("Streak Saved"), body, false);
         } else if (freezesUsed > 0) {
-            const QString body = (freezesUsed == 1)
-                ? QStringLiteral("A freeze covered your missed day.\n%1-day streak kept.\nFreezes left: %2.")
-                    .arg(streak.currentStreak)
-                    .arg(info.freezeStock)
-                : QStringLiteral("%1 freezes covered your missed days.\n%2-day streak kept.\nFreezes left: %3.")
-                    .arg(freezesUsed)
-                    .arg(streak.currentStreak)
-                    .arg(info.freezeStock);
             this->notificationManager->showStreakSaved(
-                QStringLiteral("Freeze Used"),
-                body,
+                QStringLiteral("Streak Saved"),
+                QStringLiteral("A freeze cleared the debt from your saved day.\n%1-day streak kept.\nFreezes left: %2.")
+                    .arg(streakDays)
+                    .arg(info.freezeStock),
                 false);
         } else {
             this->notificationManager->showStreakSaved(
                 QStringLiteral("Streak Saved"),
-                QStringLiteral("An auto save covered a missed day.\nIts debt was paid."),
+                QStringLiteral("The debt from your saved day was paid.\n%1-day streak kept.").arg(streakDays),
                 false);
         }
     }
@@ -5210,6 +5279,29 @@ void MainWindow::checkStreakAtRisk(double watchedTodaySec, int videosToday)
             ? std::max(0.0, static_cast<double>(static_cast<int>(std::lround(info.storedRequired)) - videosToday))
             : std::max(0.0, info.storedRequired - watchedTodaySec);
         const QString remaining = utils::formatStreakAmount(remainingAmount, info.debtUnit);
+        const int chainDays = qMax(1, info.autoSaveConsecutive);
+        const bool chainExhausted = info.autoSaveMaxConsecutive > 0
+            && chainDays >= info.autoSaveMaxConsecutive;
+        const bool savesLeft = (info.autoSaveEnabled && !chainExhausted)
+            || (info.freezeEnabled && info.freezeStock > 0);
+        QString chainLine;
+        if (info.autoSaveMaxConsecutive > 0) {
+            const int left = qMax(0, info.autoSaveMaxConsecutive - chainDays);
+            chainLine = (left > 0)
+                ? QStringLiteral("Day %1 of %2 on auto save — %3 left.")
+                    .arg(chainDays).arg(info.autoSaveMaxConsecutive).arg(left)
+                : QStringLiteral("Day %1 of %2 on auto save — no auto saves left.")
+                    .arg(chainDays).arg(info.autoSaveMaxConsecutive);
+        } else {
+            chainLine = QStringLiteral("Day %1 on auto save.").arg(chainDays);
+        }
+        const QString deadline = (savesLeft
+            ? QStringLiteral("Your %1-day streak is on borrowed time.")
+            : QStringLiteral("Your %1-day streak ends at midnight."))
+            .arg(streak.currentStreak);
+        const QString consequence = savesLeft
+            ? QStringLiteral("Missing it uses a save instead of ending the streak.")
+            : QStringLiteral("Nothing is left to save it.");
 
         QString message;
         QString title;
@@ -5217,19 +5309,24 @@ void MainWindow::checkStreakAtRisk(double watchedTodaySec, int videosToday)
             const qint64 secondsLeft = QDateTime::currentDateTime().secsTo(
                 QDateTime(today.addDays(1), QTime(0, 0)));
             const int minutesLeft = static_cast<int>(std::max<qint64>(0, secondsLeft) / 60);
-            title = QStringLiteral("LAST CHANCE — STREAK ENDS AT MIDNIGHT");
-            message = QStringLiteral("Your %1-day streak ends at midnight.\nYou still need %2 (%3).\n%4 minutes left.")
-                .arg(streak.currentStreak)
+            title = savesLeft
+                ? QStringLiteral("LAST CHANCE — DEBT DUE AT MIDNIGHT")
+                : QStringLiteral("LAST CHANCE — STREAK ENDS AT MIDNIGHT");
+            message = QStringLiteral("%1\nYou still need %2 (%3).\n%4\n%5 minutes left.\n%6")
+                .arg(deadline)
                 .arg(remaining)
                 .arg(requirement)
-                .arg(minutesLeft);
+                .arg(chainLine)
+                .arg(minutesLeft)
+                .arg(consequence);
         } else {
             title = QStringLiteral("STREAK DEBT DUE");
-            message = QStringLiteral("Your %1-day streak ends at midnight.\nToday needs %2.\nYou still need %3.\nFreezes left: %4.")
-                .arg(streak.currentStreak)
+            message = QStringLiteral("%1\nToday needs %2.\nYou still need %3.\n%4\n%5")
+                .arg(deadline)
                 .arg(requirement)
                 .arg(remaining)
-                .arg(info.freezeStock);
+                .arg(chainLine)
+                .arg(consequence);
         }
         this->notificationManager->showStreakAtRisk(title, message, true);
         return;

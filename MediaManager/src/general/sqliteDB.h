@@ -80,6 +80,7 @@ public:
     QVector<QPair<int, double>> getDayOfWeekDistribution(int days = -1);
     QVector<QPair<int, int>> getDayOfWeekCount(int days = -1);
     WatchStreak getWatchStreak(double minSeconds = 0.0);
+    int getStreakRunEndingAt(QDate endDate, double minSeconds);
 
     // Streak saves (freezes bought with counter points, and auto time/video debt)
     int getStreakFreezeStock();
@@ -88,6 +89,7 @@ public:
     bool insertStreakFreezeStock(int pricePaid);
     bool consumeStreakFreeze(QDate savedDate);
     bool insertStreakAutoSave(QDate savedDate, const QString& unit, double baseAmount, double debtAmount);
+    bool applyStreakAutoSave(QDate savedDate);
     bool resolveStreakAutoSave(QDate savedDate, bool paid);
     bool hasStreakSave(QDate savedDate);
     double getWatchedSecondsOn(QDate date);

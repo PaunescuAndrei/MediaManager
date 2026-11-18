@@ -1480,6 +1480,37 @@ WatchStreak sqliteDB::getWatchStreak(double minSeconds)
     return streak;
 }
 
+int sqliteDB::getStreakRunEndingAt(QDate endDate, double minSeconds)
+{
+    // getWatchStreak() anchors the run at today or yesterday; a notification that
+    // reports a broken streak needs the run ending at the day that actually failed,
+    // which may be several days back.
+    if (!endDate.isValid()) return 0;
+
+    QSet<QDate> dates = this->getStreakSavedDates();
+    QSqlQuery query = QSqlQuery(this->db);
+    if (minSeconds > 0.0) {
+        query.prepare(QStringLiteral(
+            "SELECT date(wh.watched_at) AS day FROM watch_history wh "
+            "GROUP BY day HAVING SUM(wh.watched_time) >= ?"));
+        query.addBindValue(minSeconds);
+    } else {
+        query.prepare(QStringLiteral(
+            "SELECT DISTINCT date(wh.watched_at) AS day FROM watch_history wh WHERE wh.completed = 1"));
+    }
+    if (query.exec()) {
+        while (query.next()) {
+            const QDate day = QDate::fromString(query.value(0).toString(), QStringLiteral("yyyy-MM-dd"));
+            if (day.isValid()) dates.insert(day);
+        }
+    }
+
+    int days = 0;
+    for (QDate day = endDate; dates.contains(day); day = day.addDays(-1))
+        days++;
+    return days;
+}
+
 int sqliteDB::getStreakFreezeStock()
 {
     QSqlQuery query = QSqlQuery(this->db);
@@ -1582,6 +1613,18 @@ bool sqliteDB::insertStreakAutoSave(QDate savedDate, const QString& unit, double
         return false;
     }
     return query.numRowsAffected() > 0;
+}
+
+bool sqliteDB::applyStreakAutoSave(QDate savedDate)
+{
+    // A chained auto save hands its debt to the next day's row; this day stays a
+    // saved streak day without carrying a requirement of its own.
+    QSqlQuery query = QSqlQuery(this->db);
+    query.prepare(QStringLiteral(
+        "UPDATE streak_saves SET status = 'applied', resolved_at = datetime('now','localtime') "
+        "WHERE kind = 'auto' AND status = 'pending' AND saved_date = ?"));
+    query.addBindValue(savedDate.toString(QStringLiteral("yyyy-MM-dd")));
+    return query.exec() && query.numRowsAffected() > 0;
 }
 
 bool sqliteDB::resolveStreakAutoSave(QDate savedDate, bool paid)

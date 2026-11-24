@@ -450,6 +450,9 @@ MainWindow::MainWindow(QWidget *parent,MainApp *App)
     });
 
     this->loadDailyProgressState(); // must load BEFORE initListDetails so progress checks see persisted state
+    // The streak is read from the day log, and the reconcile sweep only stamps days after its
+    // watermark, so history before it needs the rebuild before anything reads the streak.
+    this->ensureStreakLog();
     this->reconcileStreakSaves();   // resolve/persist any missed-day saves before the UI reads the streak
     this->initListDetails();
     this->refreshHeadersVisibility();
@@ -2661,6 +2664,8 @@ bool MainWindow::loadDB(QString path, QWidget* parent) {
                 this->App->VW->resetSession();
             }
             this->loadDailyProgressState(); // restore tracking state from the loaded DB before initListDetails triggers progress checks
+            // A restored backup may carry no day log, and the streak is read from it.
+            this->ensureStreakLog();
             this->reconcileStreakSaves();   // restore streak-save state from the loaded DB
             this->initListDetails();
             this->refreshVideosWidget(false, true);
@@ -4674,6 +4679,8 @@ void MainWindow::checkDailyProgress()
 
     // Resolve missed days and apply/persist streak saves before any UI or at-risk check.
     this->reconcileStreakSaves();
+    // A session that runs past midnight keeps growing yesterday's row after it was stamped.
+    this->App->db->refreshStreakDayAggregates(today.addDays(-2), today.addDays(-1));
 
     // Reset milestone trackers on day change (uses its own date, independent of goals)
     if (this->lastMilestoneDate != today) {
@@ -4800,6 +4807,73 @@ int MainWindow::getNextStreakFreezePrice()
     if (!last.isValid() || (resetDays > 0 && last.daysTo(QDate::currentDate()) > resetDays))
         consecutive = 0;
     return basePrice + increment * consecutive;
+}
+
+StreakRule MainWindow::streakRuleFromConfig(Config* config)
+{
+    StreakRule rule;
+    rule.timeMode = config->get("streak_daily_time_target_minutes").toInt() > 0;
+    rule.targetSeconds = rule.timeMode
+        ? config->get("streak_daily_time_target_minutes").toInt() * 60.0
+        : 0.0;
+    rule.targetVideos = 1;
+    return rule;
+}
+
+StreakRule MainWindow::currentStreakRule() const
+{
+    return MainWindow::streakRuleFromConfig(this->App->config);
+}
+
+StreakRepairReport MainWindow::repairStreakHistory(QString* summary)
+{
+    sqliteDB* db = this->App->db;
+    StreakRepairReport report;
+
+    // Repairing a log that could not be rebuilt would stamp the whole history with today's rule.
+    if (!this->ensureStreakLog()) {
+        report.ok = false;
+        report.error = QStringLiteral("The streak log could not be rebuilt from the watch history.");
+        const QString text = QStringLiteral("Streak repair failed: %1").arg(report.error);
+        if (qMainApp && qMainApp->logger)
+            qMainApp->logger->log(text, "Stats");
+        if (summary)
+            *summary = text;
+        return report;
+    }
+
+    report = db->repairStreakDays(this->currentStreakRule());
+
+    QString text;
+    if (report.ok) {
+        QString warning;
+        db->checkStreakDaysDensity(&warning);
+        text = QStringLiteral("Checked %1 day(s), corrected %2, filled %3 gap(s).")
+            .arg(report.scanned)
+            .arg(report.corrected)
+            .arg(report.inserted);
+        if (!warning.isEmpty())
+            text += QStringLiteral(" ") + warning;
+    } else {
+        text = QStringLiteral("Streak repair failed: %1").arg(report.error);
+    }
+    if (qMainApp && qMainApp->logger)
+        qMainApp->logger->log(text, "Stats");
+    if (summary)
+        *summary = text;
+    return report;
+}
+
+bool MainWindow::ensureStreakLog()
+{
+    if (!this->App->db->backfillStreakDays(this->currentStreakRule()))
+        return false;
+
+    QString warning;
+    this->App->db->checkStreakDaysDensity(&warning);
+    if (!warning.isEmpty() && qMainApp && qMainApp->logger)
+        qMainApp->logger->log(warning, "Stats");
+    return true;
 }
 
 StreakSaveInfo MainWindow::getStreakSaveInfo()
@@ -4966,11 +5040,7 @@ void MainWindow::reconcileStreakSaves()
     const bool saveEnabled = config->get_bool("streak_save_enabled");
     const bool autoEnabled = saveEnabled && config->get_bool("streak_auto_save_enabled");
     const bool freezeEnabled = saveEnabled && config->get_bool("streak_freeze_enabled");
-    const bool timeMode = config->get("streak_daily_time_target_minutes").toInt() > 0;
-    const double baseSeconds = timeMode
-        ? config->get("streak_daily_time_target_minutes").toInt() * 60.0
-        : 0.0;
-    const double streakThreshold = timeMode ? baseSeconds : 0.0;
+    const StreakRule rule = this->currentStreakRule();
     const double multiplier = std::max(1.0, config->get_double("streak_auto_save_target_multiplier"));
     const double increment = std::max(0.0, config->get_double("streak_auto_save_target_multiplier_increment"));
     const int maxConsecutive = qMax(0, config->get("streak_auto_save_max_consecutive").toInt());
@@ -5016,10 +5086,10 @@ void MainWindow::reconcileStreakSaves()
     };
     auto insertAutoSaveFor = [&](QDate day) {
         const double effectiveMultiplier = std::max(1.0, multiplier + increment * autoConsecutive);
-        if (timeMode) {
-            const double target = baseSeconds * effectiveMultiplier;
-            return db->insertStreakAutoSave(day, QStringLiteral("seconds"), baseSeconds,
-                target - baseSeconds, target);
+        if (rule.timeMode) {
+            const double target = rule.targetSeconds * effectiveMultiplier;
+            return db->insertStreakAutoSave(day, QStringLiteral("seconds"), rule.targetSeconds,
+                target - rule.targetSeconds, target);
         }
         const double target = std::max(1.0, std::ceil(effectiveMultiplier));
         return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0, target - 1.0, target);
@@ -5029,22 +5099,22 @@ void MainWindow::reconcileStreakSaves()
     // the base. Carry needs the stored unit to match the active mode.
     auto insertChainedAutoSaveFor = [&](QDate day, double watched, int completed,
                                         const StreakPendingDebt& pending) {
-        const bool sameUnit = (pending.unit == QStringLiteral("videos")) == !timeMode;
+        const bool sameUnit = (pending.unit == QStringLiteral("videos")) == !rule.timeMode;
         if (!carryProgress || !sameUnit)
             return insertAutoSaveFor(day);
         const double outstanding = pending.baseAmount + pending.debtAmount;
         // Rows written before debt_target existed recover it from the chain; a carried
         // row keeps the next target growing from the one it was created with.
-        const double chainTarget = timeMode
-            ? baseSeconds * (multiplier + increment * std::max(0, autoConsecutive - 1))
+        const double chainTarget = rule.timeMode
+            ? rule.targetSeconds * (multiplier + increment * std::max(0, autoConsecutive - 1))
             : std::ceil(multiplier + increment * std::max(0, autoConsecutive - 1));
         const double previousTarget = pending.target > 0.0 ? pending.target : chainTarget;
         const double credit = std::max(0.0, previousTarget - outstanding);
-        if (timeMode) {
-            const double nextTarget = previousTarget + baseSeconds * increment;
-            const double nextRequired = std::max(baseSeconds, nextTarget - credit - watched);
-            return db->insertStreakAutoSave(day, QStringLiteral("seconds"), baseSeconds,
-                std::max(0.0, nextRequired - baseSeconds), nextTarget);
+        if (rule.timeMode) {
+            const double nextTarget = previousTarget + rule.targetSeconds * increment;
+            const double nextRequired = std::max(rule.targetSeconds, nextTarget - credit - watched);
+            return db->insertStreakAutoSave(day, QStringLiteral("seconds"), rule.targetSeconds,
+                std::max(0.0, nextRequired - rule.targetSeconds), nextTarget);
         }
         const double nextTarget = std::ceil(previousTarget + increment);
         const double nextRequired = std::max(1.0, nextTarget - credit - completed);
@@ -5065,7 +5135,7 @@ void MainWindow::reconcileStreakSaves()
     for (QDate day = watermark.addDays(1); day <= yesterday; day = day.addDays(1)) {
         const double watched = db->getWatchedSecondsOn(day);
         const int completed = db->getCompletedVideosOn(day);
-        const bool baseMet = timeMode ? (watched >= baseSeconds) : (completed >= 1);
+        const bool baseMet = rule.timeMode ? (watched >= rule.targetSeconds) : (completed >= 1);
 
         // 1) A debt carried by an earlier auto save is due on this day.
         const StreakPendingDebt pending = db->getPendingStreakDebt(day);
@@ -5116,10 +5186,14 @@ void MainWindow::reconcileStreakSaves()
                 autoConsecutive = 0;
             } else {
                 chainAtEnd = autoConsecutive;
-                // Measure the run while the borrowed day still counts as saved.
-                lostDays = db->getStreakRunEndingAt(day, streakThreshold);
+                // The walked range is stamped before the run is measured and the save is resolved
+                // after it: the borrowed day only counts while its save is still pending, and the
+                // days the loop passed need rows to lengthen the run.
+                if (!db->stampStreakDays(watermark.addDays(1), day, rule))
+                    return;
+                lostDays = db->getStreakRunEndingAt(day, rule);
                 if (lostDays == 0)
-                    lostDays = db->getStreakRunEndingAt(day.addDays(-1), streakThreshold);
+                    lostDays = db->getStreakRunEndingAt(day.addDays(-1), rule);
                 db->resolveStreakAutoSave(pending.savedDate, false);
                 autoConsecutive = 0;
                 failure = true;
@@ -5183,11 +5257,17 @@ void MainWindow::reconcileStreakSaves()
 
         // 6) Nothing can save this day: the streak ends here.
         chainAtEnd = autoConsecutive;
-        lostDays = db->getStreakRunEndingAt(day.addDays(-1), streakThreshold);
+        if (!db->stampStreakDays(watermark.addDays(1), day, rule))
+            return;
+        lostDays = db->getStreakRunEndingAt(day.addDays(-1), rule);
         autoConsecutive = 0;
         streakBroken = true;
         break;
     }
+
+    // The loop stops at a break, so the days it never reached are logged here.
+    if (!db->stampStreakDays(watermark.addDays(1), yesterday, rule))
+        return;
 
     // One atomic end-of-run state: a crash between the watermark and the chain counter
     // would either suppress the replay or leave the chain one slot too generous.
@@ -5202,8 +5282,7 @@ void MainWindow::reconcileStreakSaves()
     const int daysCovered = freezeDays + autoDays;
     if ((daysCovered > 0 || freezesUsed > 0 || debtsPaid > 0 || failure || streakBroken)
         && config->get_bool("notification_streak_saved_enabled")) {
-        const int thresholdSec = timeMode ? static_cast<int>(baseSeconds) : 0;
-        const WatchStreak streak = db->getWatchStreak(thresholdSec);
+        const WatchStreak streak = db->getWatchStreak(rule);
         const StreakSaveInfo info = this->getStreakSaveInfo();
         const int streakDays = streak.currentStreak;
         // A broken chain is already reset in the database, so report where it stopped.
@@ -5351,8 +5430,7 @@ void MainWindow::checkStreakAtRisk(double watchedTodaySec, int videosToday)
         }
     }
 
-    const int thresholdSec = info.timeMode ? static_cast<int>(info.baseTargetSeconds) : 0;
-    const WatchStreak streak = this->App->db->getWatchStreak(thresholdSec);
+    const WatchStreak streak = this->App->db->getWatchStreak(this->currentStreakRule());
     const int minDays = this->App->config->get("streak_at_risk_min_days").toInt();
     if (streak.currentStreak < minDays)
         return;

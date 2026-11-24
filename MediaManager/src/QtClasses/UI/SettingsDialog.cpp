@@ -466,6 +466,32 @@ void SettingsDialog::setupStreaksPage(MainWindow* mw)
     refreshStreakSaveEnableState();
 
     pageLayout->addWidget(streakSavesGroup);
+
+    // --- Streak History ---
+    QGroupBox* streakHistoryGroup = new QGroupBox("Streak History");
+    QVBoxLayout* historyLayout = new QVBoxLayout(streakHistoryGroup);
+    historyLayout->setSpacing(4);
+
+    repairStreakButton = new QPushButton("Repair streak history");
+    repairStreakButton->setToolTip(
+        "Re-reads the watch history for the days already logged, keeps the rule each day was "
+        "originally judged by, and fills in any missing days.");
+    historyLayout->addWidget(repairStreakButton);
+
+    repairStreakStatus = new QLabel();
+    repairStreakStatus->setWordWrap(true);
+    repairStreakStatus->setStyleSheet("color: #AAAAAA;");
+    historyLayout->addWidget(repairStreakStatus);
+
+    connect(repairStreakButton, &QPushButton::clicked, this, [this, mw]() {
+        if (!mw)
+            return;
+        QString summary;
+        mw->repairStreakHistory(&summary);
+        repairStreakStatus->setText(summary);
+    });
+
+    pageLayout->addWidget(streakHistoryGroup);
     pageLayout->addStretch();
 
     scrollArea->setWidget(pageContent);

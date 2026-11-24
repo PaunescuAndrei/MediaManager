@@ -275,13 +275,13 @@ void StatsDialog::setupStreaksTab(MainApp* app)
 
     // Streak display
     QGridLayout* streakLayout = ui.streakDisplayLayout;
+    MainWindow* mw = app->mainWindow;
     int streakTargetMin = app->config->get("streak_daily_time_target_minutes").toInt();
-    int thresholdSec = streakTargetMin > 0 ? streakTargetMin * 60 : 0;
-    WatchStreak streak = app->db->getWatchStreak(thresholdSec);
+    const StreakRule streakRule = MainWindow::streakRuleFromConfig(app->config);
+    WatchStreak streak = app->db->getWatchStreak(streakRule);
     int totalDays = app->db->getTotalWatchDays();
     QDateTime firstWatch = app->db->getFirstWatchDate();
 
-    MainWindow* mw = app->mainWindow;
     StreakSaveInfo saveInfo = mw ? mw->getStreakSaveInfo() : StreakSaveInfo();
     const int effectiveTargetSec = saveInfo.timeMode
         ? std::max(1, static_cast<int>(std::lround(

@@ -12,6 +12,8 @@ class QCheckBox;
 class QSlider;
 class QComboBox;
 class QGroupBox;
+class QPushButton;
+class QLabel;
 
 class SettingsDialog :
     public QDialog
@@ -85,6 +87,9 @@ public:
     QSpinBox* streakFreezeMaxStockSpinBox = nullptr;
     QSpinBox* streakFreezePriceResetDaysSpinBox = nullptr;
     QCheckBox* streakFreezeConsumeFirstCheckBox = nullptr;
+    // Streaks page — repair of the per-day streak log
+    QPushButton* repairStreakButton = nullptr;
+    QLabel* repairStreakStatus = nullptr;
     QCheckBox* notificationPersonalBestEnabled = nullptr;
     QSpinBox* notificationPersonalBestDurationSpinBox = nullptr;
     QCheckBox* notificationSessionSummaryEnabled = nullptr;

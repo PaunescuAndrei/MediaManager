@@ -32,6 +32,7 @@
 #include <QMutex>
 
 class MainApp;
+class Config;
 class VideosModel;
 class VideosProxyModel;
 class VideosSortProxyModel;
@@ -216,6 +217,9 @@ public:
     int getNextStreakFreezePrice();
     bool buyStreakFreeze(QString* errorMessage = nullptr);
     StreakSaveInfo getStreakSaveInfo();
+    static StreakRule streakRuleFromConfig(Config* config);
+    StreakRule currentStreakRule() const;
+    StreakRepairReport repairStreakHistory(QString* summary);
     void checkPersonalBests(int videosToday, double watchedTodaySec);
     void incrementCounterVar(int value = 1);
     bool applyPostWatchAdjustments(const QString& videoType, int videoId, bool increment, double watchedProgressOverride = 0.0, bool useOverrideProgress = false, bool suppressMinusCounter = false, double actualWatchTimeDelta = 0.0, bool skipSvRecalc = false);
@@ -341,6 +345,7 @@ public:
     void playSpecialSoundEffect(bool force_play = false);
     ~MainWindow();
 private:
+    bool ensureStreakLog();
     // Gives the list's viewport and row fills the layer's alpha (or the inherited palette when
     // the layer is off) for the three surfaces this file still paints above the controller's
     // scene: the rows, the strip's scrim and the scrollbars. Runs from initStyleSheets(), which

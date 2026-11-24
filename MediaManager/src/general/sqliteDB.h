@@ -79,8 +79,8 @@ public:
     QVector<QPair<int, int>> getHourlyWatchedCount(int days = -1);
     QVector<QPair<int, double>> getDayOfWeekDistribution(int days = -1);
     QVector<QPair<int, int>> getDayOfWeekCount(int days = -1);
-    WatchStreak getWatchStreak(double minSeconds = 0.0);
-    int getStreakRunEndingAt(QDate endDate, double minSeconds);
+    WatchStreak getWatchStreak(const StreakRule& todayRule);
+    int getStreakRunEndingAt(QDate endDate, const StreakRule& todayRule);
 
     // Streak saves (freezes bought with counter points, and auto time/video debt)
     int getStreakFreezeStock();
@@ -97,6 +97,13 @@ public:
     QPair<QString, QString> getStreakSaveKindStatus(QDate savedDate);
     double getWatchedSecondsOn(QDate date);
     int getCompletedVideosOn(QDate date);
+
+    // Streak day log: the rule in force on each past day plus what was watched then.
+    bool stampStreakDays(const QDate& from, const QDate& to, const StreakRule& rule);
+    bool refreshStreakDayAggregates(const QDate& from, const QDate& to);
+    bool backfillStreakDays(const StreakRule& currentRule);
+    StreakRepairReport repairStreakDays(const StreakRule& currentRule);
+    bool checkStreakDaysDensity(QString* warning);
     QVector<QPair<QString, int>> getTopAuthors(int limit, const QString& category);
     QVector<QPair<QString, double>> getTopAuthorsByRating(int limit, const QString& category);
     QVector<QPair<QString, double>> getAuthorCompletion(const QString& category);
@@ -151,5 +158,15 @@ public:
     int getTotalWatchDays();
     QDateTime getFirstWatchDate();
     qint64 vacuumDB();
+
+private:
+    QVector<StreakDayRow> loadStreakDays();
+    // A day is qualified when a save covers it or when the rule logged for that day was met.
+    static bool isStreakDayQualified(const StreakDayRow& row, const QSet<QDate>& savedDates);
+    // Every day that counts for the streak, including today judged live against todayRule.
+    QSet<QDate> qualifiedStreakDates(const StreakRule& todayRule, const QDate& today);
+    // The rule columns are only set when the row is created.
+    bool upsertStreakDay(const QDate& day, const StreakRule& rule, double watchedSeconds,
+        int completedVideos, QString* error);
 };
 

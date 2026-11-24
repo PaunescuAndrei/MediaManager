@@ -1364,42 +1364,12 @@ QVector<QPair<int, int>> sqliteDB::getDayOfWeekCount(int days)
     return results;
 }
 
-WatchStreak sqliteDB::getWatchStreak(double minSeconds)
+WatchStreak sqliteDB::getWatchStreak(const StreakRule& todayRule)
 {
     WatchStreak streak;
-    QSqlQuery query = QSqlQuery(this->db);
+    const QDate today = QDate::currentDate();
 
-    // Time-based threshold: count a day when total watch time >= minSeconds.
-    // Falls back to the original completed-video query when minSeconds <= 0.
-    if (minSeconds > 0.0) {
-        query.prepare(QStringLiteral(
-            "SELECT date(wh.watched_at) as day, SUM(wh.watched_time) as total_time "
-            "FROM watch_history wh "
-            "GROUP BY day "
-            "HAVING SUM(wh.watched_time) >= ? "
-            "ORDER BY day DESC"));
-        query.addBindValue(minSeconds);
-    } else {
-        query.prepare(QStringLiteral(
-            "SELECT DISTINCT date(wh.watched_at) as day "
-            "FROM watch_history wh "
-            "WHERE wh.completed = 1 "
-            "ORDER BY day DESC"));
-    }
-    if (!query.exec()) return streak;
-
-    QList<QDate> dates;
-    while (query.next()) {
-        dates.append(QDate::fromString(query.value(0).toString(), "yyyy-MM-dd"));
-    }
-
-    // Merge days covered by streak saves (consumed freezes and pending/paid auto saves).
-    // Saved days count as streak days even though they have no matching watch row.
-    const QSet<QDate> savedDates = this->getStreakSavedDates();
-    for (const QDate& savedDate : savedDates) {
-        if (!dates.contains(savedDate))
-            dates.append(savedDate);
-    }
+    QList<QDate> dates = this->qualifiedStreakDates(todayRule, today).values();
     std::sort(dates.begin(), dates.end(), [](const QDate& a, const QDate& b) {
         return a > b;
     });
@@ -1407,21 +1377,8 @@ WatchStreak sqliteDB::getWatchStreak(double minSeconds)
     if (dates.isEmpty()) return streak;
 
     // Current streak: consecutive days from today (or yesterday) going backwards
-    QDate today = QDate::currentDate();
-    QDate checkDate = dates.first();
     int currentStreak = 0;
-    if (checkDate == today) {
-        currentStreak = 1;
-        for (int i = 1; i < dates.size(); i++) {
-            if (dates[i] == dates[i - 1].addDays(-1)) {
-                currentStreak++;
-            } else {
-                break;
-            }
-        }
-    }
-    // If no watch today, streak may have ended yesterday — check
-    if (currentStreak == 0 && !dates.isEmpty() && dates.first() == today.addDays(-1)) {
+    if (dates.first() == today || dates.first() == today.addDays(-1)) {
         currentStreak = 1;
         for (int i = 1; i < dates.size(); i++) {
             if (dates[i] == dates[i - 1].addDays(-1)) {
@@ -1480,33 +1437,19 @@ WatchStreak sqliteDB::getWatchStreak(double minSeconds)
     return streak;
 }
 
-int sqliteDB::getStreakRunEndingAt(QDate endDate, double minSeconds)
+int sqliteDB::getStreakRunEndingAt(QDate endDate, const StreakRule& todayRule)
 {
     // getWatchStreak() anchors the run at today or yesterday; a notification that
     // reports a broken streak needs the run ending at the day that actually failed,
     // which may be several days back.
     if (!endDate.isValid()) return 0;
 
-    QSet<QDate> dates = this->getStreakSavedDates();
-    QSqlQuery query = QSqlQuery(this->db);
-    if (minSeconds > 0.0) {
-        query.prepare(QStringLiteral(
-            "SELECT date(wh.watched_at) AS day FROM watch_history wh "
-            "GROUP BY day HAVING SUM(wh.watched_time) >= ?"));
-        query.addBindValue(minSeconds);
-    } else {
-        query.prepare(QStringLiteral(
-            "SELECT DISTINCT date(wh.watched_at) AS day FROM watch_history wh WHERE wh.completed = 1"));
-    }
-    if (query.exec()) {
-        while (query.next()) {
-            const QDate day = QDate::fromString(query.value(0).toString(), QStringLiteral("yyyy-MM-dd"));
-            if (day.isValid()) dates.insert(day);
-        }
-    }
+    const QDate today = QDate::currentDate();
+    if (endDate > today) return 0;
 
+    const QSet<QDate> qualified = this->qualifiedStreakDates(todayRule, today);
     int days = 0;
-    for (QDate day = endDate; dates.contains(day); day = day.addDays(-1))
+    for (QDate day = endDate; qualified.contains(day); day = day.addDays(-1))
         days++;
     return days;
 }
@@ -1694,6 +1637,430 @@ int sqliteDB::getCompletedVideosOn(QDate date)
     query.addBindValue(date.addDays(1).toString(QStringLiteral("yyyy-MM-dd")));
     if (!query.exec()) return 0;
     return query.first() ? query.value(0).toInt() : 0;
+}
+
+QVector<StreakDayRow> sqliteDB::loadStreakDays()
+{
+    QVector<StreakDayRow> rows;
+    QSqlQuery query = QSqlQuery(this->db);
+    query.prepare(QStringLiteral(
+        "SELECT day, mode, target_seconds, target_videos, watched_seconds, completed_videos "
+        "FROM streak_days ORDER BY day ASC"));
+    if (!query.exec()) return rows;
+    while (query.next()) {
+        StreakDayRow row;
+        row.day = QDate::fromString(query.value(0).toString(), QStringLiteral("yyyy-MM-dd"));
+        if (!row.day.isValid()) continue;
+        row.timeMode = query.value(1).toString() != QStringLiteral("videos");
+        row.targetSeconds = query.value(2).toDouble();
+        row.targetVideos = query.value(3).toInt();
+        row.watchedSeconds = query.value(4).toDouble();
+        row.completedVideos = query.value(5).toInt();
+        rows.append(row);
+    }
+    return rows;
+}
+
+bool sqliteDB::isStreakDayQualified(const StreakDayRow& row, const QSet<QDate>& savedDates)
+{
+    if (savedDates.contains(row.day)) return true;
+    return row.timeMode
+        ? (row.watchedSeconds + 1e-6 >= row.targetSeconds)
+        : (row.completedVideos >= row.targetVideos);
+}
+
+QSet<QDate> sqliteDB::qualifiedStreakDates(const StreakRule& todayRule, const QDate& today)
+{
+    const QSet<QDate> savedDates = this->getStreakSavedDates();
+
+    QSet<QDate> qualified;
+    for (const StreakDayRow& row : this->loadStreakDays()) {
+        // Today has no row and a later day cannot qualify.
+        if (row.day >= today) continue;
+        if (isStreakDayQualified(row, savedDates)) qualified.insert(row.day);
+    }
+    // A saved day counts even when the log has no row for it: a save replaces the
+    // requirement, it does not need one.
+    for (const QDate& savedDate : savedDates) {
+        if (savedDate < today) qualified.insert(savedDate);
+    }
+    if (savedDates.contains(today)
+        || (todayRule.timeMode
+            ? (this->getWatchedSecondsOn(today) + 1e-6 >= todayRule.targetSeconds)
+            : (this->getCompletedVideosOn(today) >= todayRule.targetVideos))) {
+        qualified.insert(today);
+    }
+    return qualified;
+}
+
+bool sqliteDB::upsertStreakDay(const QDate& day, const StreakRule& rule, double watchedSeconds,
+    int completedVideos, QString* error)
+{
+    QSqlQuery query = QSqlQuery(this->db);
+    query.prepare(QStringLiteral(
+        "INSERT INTO streak_days(day, mode, target_seconds, target_videos, watched_seconds, completed_videos) "
+        "VALUES(?,?,?,?,?,?) "
+        "ON CONFLICT(day) DO UPDATE SET "
+        "watched_seconds = excluded.watched_seconds, "
+        "completed_videos = excluded.completed_videos"));
+    query.addBindValue(day.toString(QStringLiteral("yyyy-MM-dd")));
+    query.addBindValue(rule.timeMode ? QStringLiteral("time") : QStringLiteral("videos"));
+    query.addBindValue(rule.targetSeconds);
+    query.addBindValue(qMax(1, rule.targetVideos));
+    query.addBindValue(watchedSeconds);
+    query.addBindValue(completedVideos);
+    if (query.exec()) return true;
+    if (error) *error = query.lastError().text();
+    return false;
+}
+
+bool sqliteDB::stampStreakDays(const QDate& from, const QDate& to, const StreakRule& rule)
+{
+    if (!from.isValid() || !to.isValid()) return true;
+    // Today is judged live against the current rule and must never be logged.
+    const QDate last = qMin(to, QDate::currentDate().addDays(-1));
+    if (from > last) return true;
+
+    if (!this->db.transaction()) {
+        if (qMainApp) {
+            const QString error = this->db.lastError().text();
+            qMainApp->logger->log(QStringLiteral("Database Error at stampStreakDays: %1").arg(error),
+                "Database", error);
+        }
+        return false;
+    }
+    QString error;
+    for (QDate day = from; day <= last; day = day.addDays(1)) {
+        if (this->upsertStreakDay(day, rule, this->getWatchedSecondsOn(day),
+                this->getCompletedVideosOn(day), &error)) {
+            continue;
+        }
+        this->db.rollback();
+        if (qMainApp) {
+            qMainApp->logger->log(QStringLiteral("Database Error at stampStreakDays: %1").arg(error),
+                "Database", error);
+        }
+        return false;
+    }
+    if (!this->db.commit()) {
+        const QString commitError = this->db.lastError().text();
+        this->db.rollback();
+        if (qMainApp) {
+            qMainApp->logger->log(QStringLiteral("Database Error at stampStreakDays commit: %1").arg(commitError),
+                "Database", commitError);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool sqliteDB::refreshStreakDayAggregates(const QDate& from, const QDate& to)
+{
+    if (!from.isValid() || !to.isValid()) return true;
+    const QDate last = qMin(to, QDate::currentDate().addDays(-1));
+    if (from > last) return true;
+
+    // Collected before the write so the unchanged common case stays read-only.
+    struct Mismatch {
+        QDate day;
+        StreakRule rule;
+        double watchedSeconds;
+        int completedVideos;
+    };
+    QVector<Mismatch> mismatches;
+    for (const StreakDayRow& row : this->loadStreakDays()) {
+        if (row.day < from || row.day > last) continue;
+        const double watched = this->getWatchedSecondsOn(row.day);
+        const int completed = this->getCompletedVideosOn(row.day);
+        if (qAbs(row.watchedSeconds - watched) <= 1e-6 && row.completedVideos == completed)
+            continue;
+        StreakRule rule;
+        rule.timeMode = row.timeMode;
+        rule.targetSeconds = row.targetSeconds;
+        rule.targetVideos = row.targetVideos;
+        mismatches.append({ row.day, rule, watched, completed });
+    }
+    if (mismatches.isEmpty()) return true;
+
+    if (!this->db.transaction()) {
+        if (qMainApp) {
+            const QString error = this->db.lastError().text();
+            qMainApp->logger->log(QStringLiteral("Database Error at refreshStreakDayAggregates: %1").arg(error),
+                "Database", error);
+        }
+        return false;
+    }
+    QString error;
+    for (const Mismatch& mismatch : mismatches) {
+        if (this->upsertStreakDay(mismatch.day, mismatch.rule, mismatch.watchedSeconds,
+                mismatch.completedVideos, &error)) {
+            continue;
+        }
+        this->db.rollback();
+        if (qMainApp) {
+            qMainApp->logger->log(QStringLiteral("Database Error at refreshStreakDayAggregates: %1").arg(error),
+                "Database", error);
+        }
+        return false;
+    }
+    if (!this->db.commit()) {
+        const QString commitError = this->db.lastError().text();
+        this->db.rollback();
+        if (qMainApp) {
+            qMainApp->logger->log(
+                QStringLiteral("Database Error at refreshStreakDayAggregates commit: %1").arg(commitError),
+                "Database", commitError);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool sqliteDB::backfillStreakDays(const StreakRule& currentRule)
+{
+    QSqlQuery countQuery = QSqlQuery(this->db);
+    if (!countQuery.exec(QStringLiteral("SELECT COUNT(*) FROM streak_days")) || !countQuery.first()) {
+        if (qMainApp) {
+            const QString error = countQuery.lastError().text();
+            qMainApp->logger->log(QStringLiteral("Database Error at backfillStreakDays: %1").arg(error),
+                "Database", error);
+        }
+        return false;
+    }
+    if (countQuery.value(0).toInt() > 0) return true;
+
+    const QDate yesterday = QDate::currentDate().addDays(-1);
+    QSqlQuery startQuery = QSqlQuery(this->db);
+    if (!startQuery.exec(QStringLiteral("SELECT MIN(date(watched_at)) FROM watch_history"))
+        || !startQuery.first()) {
+        if (qMainApp) {
+            const QString error = startQuery.lastError().text();
+            qMainApp->logger->log(QStringLiteral("Database Error at backfillStreakDays: %1").arg(error),
+                "Database", error);
+        }
+        return false;
+    }
+    const QDate start = QDate::fromString(startQuery.value(0).toString(), QStringLiteral("yyyy-MM-dd"));
+    if (!start.isValid() || start > yesterday) return true;
+
+    // The rule a past day was judged by is only recoverable from the auto saves, which
+    // carry the base requirement of the day they were created for. The first observation
+    // is assumed to have been in force from the start of the history.
+    QVector<QPair<QDate, StreakRule>> eras;
+    QSqlQuery observations = QSqlQuery(this->db);
+    observations.prepare(QStringLiteral(
+        "SELECT saved_date, debt_unit, base_amount FROM streak_saves "
+        "WHERE kind = 'auto' AND saved_date IS NOT NULL AND base_amount > 0 "
+        "ORDER BY saved_date ASC, id ASC"));
+    if (!observations.exec()) {
+        if (qMainApp) {
+            const QString error = observations.lastError().text();
+            qMainApp->logger->log(QStringLiteral("Database Error at backfillStreakDays: %1").arg(error),
+                "Database", error);
+        }
+        return false;
+    }
+    StreakRule previous;
+    bool havePrevious = false;
+    while (observations.next()) {
+        const QDate day = QDate::fromString(observations.value(0).toString(), QStringLiteral("yyyy-MM-dd"));
+        if (!day.isValid()) continue;
+        StreakRule rule;
+        if (observations.value(1).toString() == QStringLiteral("videos")) {
+            rule.timeMode = false;
+            rule.targetSeconds = 0.0;
+            rule.targetVideos = qMax(1, static_cast<int>(std::lround(observations.value(2).toDouble())));
+        } else {
+            rule.timeMode = true;
+            rule.targetSeconds = observations.value(2).toDouble();
+            rule.targetVideos = 1;
+        }
+        if (!havePrevious) {
+            eras.append({ start, rule });
+            previous = rule;
+            havePrevious = true;
+            continue;
+        }
+        if (sameStreakRule(rule, previous)) continue;
+        const QDate changeAt = qBound(start, day, yesterday);
+        if (!eras.isEmpty() && eras.last().first == changeAt)
+            eras.last().second = rule;
+        else
+            eras.append({ changeAt, rule });
+        previous = rule;
+    }
+    if (eras.isEmpty())
+        eras.append({ start, currentRule });
+
+    if (!this->db.transaction()) {
+        if (qMainApp) {
+            const QString error = this->db.lastError().text();
+            qMainApp->logger->log(QStringLiteral("Database Error at backfillStreakDays: %1").arg(error),
+                "Database", error);
+        }
+        return false;
+    }
+    QString error;
+    QStringList eraDescriptions;
+    for (int i = 0; i < eras.size(); i++) {
+        const QDate eraEnd = (i + 1 < eras.size()) ? eras[i + 1].first.addDays(-1) : yesterday;
+        const QString range = (i + 1 < eras.size())
+            ? QStringLiteral("%1..%2").arg(eras[i].first.toString(QStringLiteral("yyyy-MM-dd")),
+                eraEnd.toString(QStringLiteral("yyyy-MM-dd")))
+            : QStringLiteral("%1..").arg(eras[i].first.toString(QStringLiteral("yyyy-MM-dd")));
+        const QString target = eras[i].second.timeMode
+            ? QStringLiteral("%1 s").arg(eras[i].second.targetSeconds)
+            : QStringLiteral("%1 %2").arg(eras[i].second.targetVideos)
+                .arg(eras[i].second.targetVideos == 1 ? QStringLiteral("video") : QStringLiteral("videos"));
+        eraDescriptions.append(QStringLiteral("%1 target %2").arg(range, target));
+
+        for (QDate day = eras[i].first; day <= eraEnd; day = day.addDays(1)) {
+            if (this->upsertStreakDay(day, eras[i].second, this->getWatchedSecondsOn(day),
+                    this->getCompletedVideosOn(day), &error)) {
+                continue;
+            }
+            this->db.rollback();
+            if (qMainApp) {
+                qMainApp->logger->log(QStringLiteral("Database Error at backfillStreakDays: %1").arg(error),
+                    "Database", error);
+            }
+            return false;
+        }
+    }
+    if (!this->db.commit()) {
+        const QString commitError = this->db.lastError().text();
+        this->db.rollback();
+        if (qMainApp) {
+            qMainApp->logger->log(QStringLiteral("Database Error at backfillStreakDays commit: %1").arg(commitError),
+                "Database", commitError);
+        }
+        return false;
+    }
+    if (qMainApp) {
+        qMainApp->logger->log(
+            QStringLiteral("Streak log rebuilt from watch history: %1")
+                .arg(eraDescriptions.join(QStringLiteral(", "))),
+            "Stats");
+    }
+    return true;
+}
+
+StreakRepairReport sqliteDB::repairStreakDays(const StreakRule& currentRule)
+{
+    StreakRepairReport report;
+    const QDate yesterday = QDate::currentDate().addDays(-1);
+
+    QMap<QDate, StreakDayRow> logged;
+    for (const StreakDayRow& row : this->loadStreakDays())
+        logged.insert(row.day, row);
+
+    QDate first = logged.isEmpty() ? QDate() : logged.firstKey();
+    QSqlQuery startQuery = QSqlQuery(this->db);
+    if (startQuery.exec(QStringLiteral("SELECT MIN(date(watched_at)) FROM watch_history"))
+        && startQuery.first()) {
+        const QDate watchedFirst = QDate::fromString(startQuery.value(0).toString(), QStringLiteral("yyyy-MM-dd"));
+        if (watchedFirst.isValid())
+            first = first.isValid() ? qMin(first, watchedFirst) : watchedFirst;
+    }
+    if (!first.isValid() || first > yesterday) {
+        report.ok = true;
+        return report;
+    }
+
+    if (!this->db.transaction()) {
+        report.error = this->db.lastError().text();
+        if (qMainApp) {
+            qMainApp->logger->log(QStringLiteral("Database Error at repairStreakDays: %1").arg(report.error),
+                "Database", report.error);
+        }
+        return report;
+    }
+    QString error;
+    // A filled-in gap is judged by the rule of the day before it, so an old gap does not
+    // inherit today's rule; days before the first logged row extend the earliest known rule.
+    StreakRule carried = currentRule;
+    if (!logged.isEmpty()) {
+        const StreakDayRow& earliest = logged.first();
+        carried.timeMode = earliest.timeMode;
+        carried.targetSeconds = earliest.targetSeconds;
+        carried.targetVideos = earliest.targetVideos;
+    }
+    for (QDate day = first; day <= yesterday; day = day.addDays(1)) {
+        report.scanned++;
+        const double watched = this->getWatchedSecondsOn(day);
+        const int completed = this->getCompletedVideosOn(day);
+        const auto it = logged.constFind(day);
+        // A row that exists keeps its rule; only the aggregates follow the history.
+        const bool missing = (it == logged.constEnd());
+        if (!missing) {
+            carried.timeMode = it->timeMode;
+            carried.targetSeconds = it->targetSeconds;
+            carried.targetVideos = it->targetVideos;
+        }
+        const bool differs = !missing
+            && (qAbs(it->watchedSeconds - watched) > 1e-6 || it->completedVideos != completed);
+        if (!missing && !differs) continue;
+        if (!this->upsertStreakDay(day, carried, watched, completed, &error)) {
+            this->db.rollback();
+            report.error = error;
+            if (qMainApp) {
+                qMainApp->logger->log(QStringLiteral("Database Error at repairStreakDays: %1").arg(error),
+                    "Database", error);
+            }
+            return report;
+        }
+        if (missing)
+            report.inserted++;
+        else
+            report.corrected++;
+    }
+    if (!this->db.commit()) {
+        report.error = this->db.lastError().text();
+        this->db.rollback();
+        if (qMainApp) {
+            qMainApp->logger->log(QStringLiteral("Database Error at repairStreakDays commit: %1").arg(report.error),
+                "Database", report.error);
+        }
+        return report;
+    }
+    report.ok = true;
+    return report;
+}
+
+bool sqliteDB::checkStreakDaysDensity(QString* warning)
+{
+    QSqlQuery query = QSqlQuery(this->db);
+    if (!query.exec(QStringLiteral("SELECT COUNT(*), MIN(day), MAX(day) FROM streak_days"))
+        || !query.first()) {
+        if (warning) {
+            *warning = QStringLiteral("Could not read the streak log: %1").arg(query.lastError().text());
+        }
+        return false;
+    }
+    const int count = query.value(0).toInt();
+    if (count == 0) {
+        if (warning) warning->clear();
+        return true;
+    }
+    const QDate first = QDate::fromString(query.value(1).toString(), QStringLiteral("yyyy-MM-dd"));
+    const QDate last = QDate::fromString(query.value(2).toString(), QStringLiteral("yyyy-MM-dd"));
+    if (!first.isValid() || !last.isValid()) {
+        if (warning) *warning = QStringLiteral("The streak log has unreadable dates.");
+        return false;
+    }
+    const int expected = first.daysTo(last) + 1;
+    if (count == expected) {
+        if (warning) warning->clear();
+        return true;
+    }
+    if (warning) {
+        *warning = QStringLiteral("The streak log has %1 day(s) between %2 and %3 but needs %4.")
+            .arg(count)
+            .arg(first.toString(QStringLiteral("yyyy-MM-dd")),
+                last.toString(QStringLiteral("yyyy-MM-dd")))
+            .arg(expected);
+    }
+    return false;
 }
 
 QVector<QPair<QString, int>> sqliteDB::getTopAuthors(int limit, const QString& category)
@@ -2527,6 +2894,18 @@ void sqliteDB::createTables() {
     QString idx_ss_status     = "CREATE INDEX IF NOT EXISTS idx_streak_saves_status ON streak_saves(status);";
     QString idx_ss_unique_day = "CREATE UNIQUE INDEX IF NOT EXISTS idx_streak_saves_unique_day ON streak_saves(saved_date) WHERE saved_date IS NOT NULL;";
 
+    // Per-day streak log. mode and the two targets are written once, when the day first
+    // becomes past, and are never updated: they record the rule the day was judged by.
+    QString streak_days =
+        "CREATE TABLE IF NOT EXISTS streak_days ("
+        "\"day\"              TEXT NOT NULL PRIMARY KEY,"
+        "\"mode\"             TEXT NOT NULL CHECK(mode IN ('time','videos')),"
+        "\"target_seconds\"   REAL NOT NULL DEFAULT 0,"
+        "\"target_videos\"    INTEGER NOT NULL DEFAULT 1,"
+        "\"watched_seconds\"  REAL NOT NULL DEFAULT 0,"
+        "\"completed_videos\" INTEGER NOT NULL DEFAULT 0,"
+        "\"decided_at\"       TEXT NOT NULL DEFAULT (datetime('now','localtime')));";
+
     this->db.transaction();
     QSqlQuery query = QSqlQuery(this->db);
     query.exec(videodetails);
@@ -2545,6 +2924,7 @@ void sqliteDB::createTables() {
     query.exec(idx_wh_session);
     query.exec(idx_wh_watched_at);
     query.exec(streak_saves);
+    query.exec(streak_days);
     // debt_target arrived after the first streak-save release; older databases get the
     // column added, and their rows keep 0 so the target falls back to the chain.
     {
@@ -2619,11 +2999,13 @@ void sqliteDB::resetDB(QString category) {
                 qMainApp->logger->log(QStringLiteral("Database Error at resetDB (%1): %2").arg(category, query.lastError().text()), "Database", query.lastError().text());
                 qMainApp->showErrorMessage("resetDB " + category + " " + query.lastError().text());
             }
+            this->db.rollback();
             return;
         }
         query.exec("DROP TABLE IF EXISTS watch_history");
         query.exec("DROP TABLE IF EXISTS session_history");
         query.exec("DROP TABLE IF EXISTS streak_saves");
+        query.exec("DROP TABLE IF EXISTS streak_days");
         this->createTables();
         this->setMainInfoValue("current", "MINUS", "");
         this->setMainInfoValue("current", "PLUS", "");
@@ -2647,6 +3029,7 @@ void sqliteDB::resetDB(QString category) {
                 qMainApp->logger->log(QStringLiteral("Database Error at resetDB (%1): %2").arg(category, query.lastError().text()), "Database", query.lastError().text());
                 qMainApp->showErrorMessage("resetDB " + category + " " + query.lastError().text());
             }
+            this->db.rollback();
             return;
         }
         this->setMainInfoValue("current", category, "");

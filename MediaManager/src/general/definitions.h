@@ -94,6 +94,42 @@ struct StreakSaveInfo {
     bool canBuyFreeze = false;
 };
 
+// The streak requirement in force on a day. Only the target named by timeMode decides
+// the day, but both are kept so a logged day records a complete rule.
+struct StreakRule {
+    bool timeMode = true;
+    double targetSeconds = 0.0;
+    int targetVideos = 1;
+};
+
+// Rule equality is tolerated so a target typed as 5.000001 is still the same rule.
+inline bool sameStreakRule(const StreakRule& a, const StreakRule& b)
+{
+    return a.timeMode == b.timeMode
+        && a.targetVideos == b.targetVideos
+        && qAbs(a.targetSeconds - b.targetSeconds) <= 1e-6;
+}
+
+// One row of the streak day log. The rule fields record the rule that was in force on
+// that day when it was first logged and are never rewritten, so a later target change
+// cannot re-judge a past day; the aggregate fields follow the watch history.
+struct StreakDayRow {
+    QDate day;
+    bool timeMode = true;
+    double targetSeconds = 0.0;
+    int targetVideos = 1;
+    double watchedSeconds = 0.0;
+    int completedVideos = 0;
+};
+
+struct StreakRepairReport {
+    bool ok = false;
+    int scanned = 0;
+    int corrected = 0;
+    int inserted = 0;
+    QString error;
+};
+
 // Personal Records
 struct DayRecord {
     QDate date;

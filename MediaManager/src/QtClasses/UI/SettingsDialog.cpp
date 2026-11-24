@@ -412,9 +412,9 @@ void SettingsDialog::setupStreaksPage(MainWindow* mw)
 
     streakDebtCarryProgressCheckBox = new QCheckBox("Carry partial progress into a debt");
     streakDebtCarryProgressCheckBox->setToolTip(
-        "What you watched on a short debt day is credited against the next day's debt (time mode banks minutes, "
-        "completed-video mode banks videos), and the multiplier increment is still added. "
-        "Only debt days are cumulative; the normal daily target never carries over.");
+        "What you watched on a short day is credited against the debt that day's own auto save creates and against "
+        "any debt day that follows (time mode banks minutes, completed-video mode banks videos), and the multiplier "
+        "increment is still added. Only debt days are cumulative; the normal daily target never carries over.");
     setupCheckBox(streakDebtCarryProgressCheckBox, "streak_debt_carry_progress", mw);
     savesLayout->addWidget(streakDebtCarryProgressCheckBox);
 

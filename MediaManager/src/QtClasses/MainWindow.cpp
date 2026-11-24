@@ -5084,15 +5084,17 @@ void MainWindow::reconcileStreakSaves()
     auto freezeAvailable = [&]() {
         return freezeEnabled && maxStock > 0 && db->getStreakFreezeStock() > 0;
     };
-    auto insertAutoSaveFor = [&](QDate day) {
+    auto insertAutoSaveFor = [&](QDate day, double creditedSeconds = 0.0, int creditedVideos = 0) {
         const double effectiveMultiplier = std::max(1.0, multiplier + increment * autoConsecutive);
         if (rule.timeMode) {
             const double target = rule.targetSeconds * effectiveMultiplier;
+            const double required = std::max(rule.targetSeconds, target - creditedSeconds);
             return db->insertStreakAutoSave(day, QStringLiteral("seconds"), rule.targetSeconds,
-                target - rule.targetSeconds, target);
+                std::max(0.0, required - rule.targetSeconds), target);
         }
         const double target = std::max(1.0, std::ceil(effectiveMultiplier));
-        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0, target - 1.0, target);
+        const double required = std::max(1.0, target - creditedVideos);
+        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0, required - 1.0, target);
     };
     // A carried debt keeps its target and grows it by the multiplier increment, then
     // takes off what the debt day actually got; the floor keeps a nearly cleared debt at
@@ -5241,7 +5243,8 @@ void MainWindow::reconcileStreakSaves()
         }
 
         // 4) Auto save: one chain slot, target scaled by the multiplier and the chain position.
-        if (gapCoverable && autoSlotFree() && insertAutoSaveFor(day)) {
+        if (gapCoverable && autoSlotFree()
+            && insertAutoSaveFor(day, carryProgress ? watched : 0.0, carryProgress ? completed : 0)) {
             autoDays++;
             autoConsecutive++;
             continue;

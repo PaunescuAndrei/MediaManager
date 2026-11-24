@@ -10,6 +10,7 @@
 #include <QSet>
 #include "ini.h"
 #include "definitions.h"
+#include "streakDecision.h"
 #include "utils.h"
 #include "stylesQt.h"
 #include "WatchHistory.h"
@@ -4876,6 +4877,221 @@ bool MainWindow::ensureStreakLog()
     return true;
 }
 
+StreakProjection MainWindow::projectStreakMisses(const StreakProjectionInputs& inputs, int misses)
+{
+    StreakProjection projection;
+    projection.timeMode = inputs.timeMode;
+
+    sqliteDB* db = this->App->db;
+    const QDate today = QDate::currentDate();
+
+    int autoConsecutive = qMax(0, db->getMainInfoValue("streak_auto_save_consecutive", "ALL", "0").toInt());
+    const int liveAutoConsecutive = autoConsecutive;
+    const int liveFreezeStock = (!inputs.freezeEnabled || inputs.freezeMaxStock == 0)
+        ? 0
+        : qMax(0, db->getStreakFreezeStock());
+    const StreakPendingDebt pending = db->getPendingStreakDebt(today);
+    const double watchedToday = db->getWatchedSecondsOn(today);
+    const int completedToday = db->getCompletedVideosOn(today);
+
+    int freezeConsecutive = qMax(0, db->getMainInfoValue("streak_freeze_consecutive", "ALL", "0").toInt());
+    const QString lastPurchase = db->getMainInfoValue("streak_freeze_last_purchase_date", "ALL", "");
+    const QDate lastPurchaseDate = lastPurchase.isEmpty()
+        ? QDate() : QDate::fromString(lastPurchase, QStringLiteral("yyyy-MM-dd"));
+    if (!lastPurchaseDate.isValid()
+        || (inputs.freezePriceResetDays > 0 && lastPurchaseDate.daysTo(today) > inputs.freezePriceResetDays)) {
+        freezeConsecutive = 0;
+    }
+    const int freezePrice = inputs.freezeBasePrice + inputs.freezePriceIncrement * freezeConsecutive;
+    const int counterPoints = this->getCounterVar();
+
+    const QString todayText = inputs.timeMode
+        ? utils::formatStreakAmount(watchedToday, QStringLiteral("seconds"))
+        : utils::formatStreakAmount(completedToday, QStringLiteral("videos"));
+    projection.stateSummary = QStringLiteral("Today %1 watched · chain %2/%3 · freezes %4/%5 · next freeze %6 pts")
+        .arg(todayText)
+        .arg(liveAutoConsecutive)
+        .arg(inputs.maxConsecutive)
+        .arg(liveFreezeStock)
+        .arg(inputs.freezeMaxStock)
+        .arg(freezePrice);
+
+    const bool todayMet = inputs.timeMode
+        ? (watchedToday >= inputs.baseSeconds)
+        : (completedToday >= 1);
+
+    QDate startDate = today;
+    bool startsToday = true;
+    bool hasPending = false;
+    StreakPendingDebt virtualPending;
+    if (pending.valid) {
+        const double storedRequired = pending.baseAmount + pending.debtAmount;
+        const bool storedMet = (pending.unit == QStringLiteral("videos"))
+            ? (completedToday >= static_cast<int>(std::lround(storedRequired)))
+            : (watchedToday >= storedRequired);
+        if (!(storedMet && todayMet)) {
+            // The borrowed day is still open, so the first simulated miss inherits it.
+            virtualPending = pending;
+            hasPending = true;
+            startDate = today;
+            startsToday = true;
+        } else {
+            startsToday = false;
+            startDate = today.addDays(1);
+            autoConsecutive = 0;
+        }
+    } else if (todayMet) {
+        startsToday = false;
+        startDate = today.addDays(1);
+        autoConsecutive = 0;
+    }
+    projection.startsToday = startsToday;
+
+    StreakChainSettings settings;
+    settings.saveEnabled = inputs.saveEnabled;
+    settings.autoEnabled = inputs.autoEnabled;
+    settings.freezeEnabled = inputs.freezeEnabled;
+    settings.timeMode = inputs.timeMode;
+    settings.baseSeconds = inputs.baseSeconds;
+    settings.multiplier = inputs.multiplier;
+    settings.increment = inputs.increment;
+    settings.maxConsecutive = inputs.maxConsecutive;
+    settings.freezeMaxStock = inputs.freezeMaxStock;
+    settings.freezeConsumeFirst = inputs.consumeFirst;
+    settings.carryProgress = inputs.carryProgress;
+
+    const double base = inputs.timeMode ? inputs.baseSeconds : 1.0;
+    int stock = liveFreezeStock;
+    int coveredDays = 0;
+    bool stopped = false;
+
+    for (int i = 1; i <= misses && !stopped; ++i) {
+        const QDate day = startDate.addDays(i - 1);
+        const bool openDebt = hasPending;
+        const int daysToCover = 1 + (openDebt ? 1 : 0);
+        const int slotsLeft = inputs.autoEnabled
+            ? (inputs.maxConsecutive <= 0 ? daysToCover : qMax(0, inputs.maxConsecutive - autoConsecutive))
+            : 0;
+        const bool gapCoverable = daysToCover <= stock + slotsLeft;
+
+        StreakDayDecisionInput input;
+        input.baseMet = false;
+        input.pendingDebt = openDebt;
+        input.pendingDebtMet = false;
+        if (openDebt) {
+            input.pendingUnitVideos = virtualPending.unit == QStringLiteral("videos");
+            input.pendingBase = virtualPending.baseAmount;
+            input.pendingDebtAmount = virtualPending.debtAmount;
+            input.pendingTarget = virtualPending.target;
+        }
+        input.gapCoverable = gapCoverable;
+        input.autoConsecutive = autoConsecutive;
+        input.freezeStock = stock;
+        // Today's watch only banks against a day that is today; starting tomorrow means the
+        // first simulated day has no watch of its own.
+        input.watched = (i == 1 && startsToday) ? watchedToday : 0.0;
+        input.completed = (i == 1 && startsToday) ? completedToday : 0;
+        input.existingSave = false;
+
+        const int stockBefore = stock;
+        const int rowFreezePrice = (inputs.freezeEnabled && stock < inputs.freezeMaxStock
+            && counterPoints >= freezePrice) ? freezePrice : -1;
+
+        StreakDayDecision decision = decideStreakDay(settings, input);
+        bool debtFreezeUsed = false;
+        if (decision.action == StreakDayAction::FreezeForDebt) {
+            // The freeze takes the borrowed day over; the same day still needs its own save.
+            stock--;
+            autoConsecutive = 0;
+            hasPending = false;
+            virtualPending = StreakPendingDebt{};
+            debtFreezeUsed = true;
+            input.pendingDebt = false;
+            input.autoConsecutive = 0;
+            input.freezeStock = stock;
+            decision = decideStreakDay(settings, input);
+        }
+
+        StreakProjectionStep step;
+        step.index = i;
+        step.day = day;
+        step.freezeStockBefore = stockBefore;
+        step.freezePrice = rowFreezePrice;
+        step.debtFreezeUsed = debtFreezeUsed;
+
+        bool recorded = true;
+        switch (decision.action) {
+        case StreakDayAction::ChainAutoSave:
+        case StreakDayAction::AutoSaveDay:
+            step.action = StreakProjectionStep::Action::AutoSave;
+            step.target = decision.target;
+            step.required = decision.required;
+            virtualPending = StreakPendingDebt{};
+            virtualPending.valid = true;
+            virtualPending.savedDate = day;
+            virtualPending.unit = inputs.timeMode ? QStringLiteral("seconds") : QStringLiteral("videos");
+            virtualPending.baseAmount = base;
+            virtualPending.debtAmount = decision.required - base;
+            virtualPending.target = decision.target;
+            hasPending = true;
+            autoConsecutive++;
+            coveredDays++;
+            break;
+        case StreakDayAction::FreezeDay:
+            stock--;
+            autoConsecutive = 0;
+            hasPending = false;
+            virtualPending = StreakPendingDebt{};
+            step.action = StreakProjectionStep::Action::Freeze;
+            step.required = base;
+            coveredDays++;
+            break;
+        case StreakDayAction::Break:
+        case StreakDayAction::BreakDebt:
+            step.action = StreakProjectionStep::Action::Break;
+            stopped = true;
+            break;
+        case StreakDayAction::LapseDebt:
+            // Saves are off: the borrowed day cannot be covered.
+            step.action = StreakProjectionStep::Action::Break;
+            autoConsecutive = 0;
+            hasPending = false;
+            virtualPending = StreakPendingDebt{};
+            stopped = true;
+            break;
+        case StreakDayAction::DebtPaid:
+            autoConsecutive = 0;
+            hasPending = false;
+            virtualPending = StreakPendingDebt{};
+            recorded = false;
+            break;
+        case StreakDayAction::Lapse:
+            // Saves are off, so a missed day cannot be covered.
+            step.action = StreakProjectionStep::Action::Break;
+            stopped = true;
+            break;
+        case StreakDayAction::None:
+        case StreakDayAction::SkipExistingSave:
+            recorded = false;
+            stopped = true;
+            break;
+        }
+
+        if (recorded)
+            projection.steps.append(step);
+    }
+
+    if (stopped) {
+        projection.resultSummary = QStringLiteral("Streak survives %1 missed day(s); miss %2 breaks it.")
+            .arg(coveredDays)
+            .arg(coveredDays + 1);
+    } else {
+        projection.resultSummary = QStringLiteral("All %1 simulated misses are covered.").arg(misses);
+    }
+    projection.ok = true;
+    return projection;
+}
+
 StreakSaveInfo MainWindow::getStreakSaveInfo()
 {
     StreakSaveInfo info;
@@ -5047,6 +5263,11 @@ void MainWindow::reconcileStreakSaves()
     const bool carryProgress = config->get_bool("streak_debt_carry_progress");
     const int maxStock = qMax(0, config->get("streak_freeze_max_stock").toInt());
     const bool freezeFirst = config->get_bool("streak_freeze_consume_first");
+    const StreakChainSettings chainSettings{
+        saveEnabled, autoEnabled, freezeEnabled, rule.timeMode,
+        rule.targetSeconds, multiplier, increment, maxConsecutive, maxStock, freezeFirst,
+        carryProgress
+    };
 
     const QString watermarkStr = db->getMainInfoValue("streak_last_processed_date", "ALL", "");
     const QDate watermark = watermarkStr.isEmpty() ? QDate() : QDate::fromString(watermarkStr, "yyyy-MM-dd");
@@ -5076,54 +5297,6 @@ void MainWindow::reconcileStreakSaves()
     QString failedDebtUnit;
     double failedRequired = 0.0;
 
-    // One chain slot covers one day that needs saving, and it can also carry an
-    // outstanding debt onto the next day instead of breaking the streak on the spot.
-    auto autoSlotFree = [&]() {
-        return autoEnabled && (maxConsecutive <= 0 || autoConsecutive < maxConsecutive);
-    };
-    auto freezeAvailable = [&]() {
-        return freezeEnabled && maxStock > 0 && db->getStreakFreezeStock() > 0;
-    };
-    auto insertAutoSaveFor = [&](QDate day, double creditedSeconds = 0.0, int creditedVideos = 0) {
-        const double effectiveMultiplier = std::max(1.0, multiplier + increment * autoConsecutive);
-        if (rule.timeMode) {
-            const double target = rule.targetSeconds * effectiveMultiplier;
-            const double required = std::max(rule.targetSeconds, target - creditedSeconds);
-            return db->insertStreakAutoSave(day, QStringLiteral("seconds"), rule.targetSeconds,
-                std::max(0.0, required - rule.targetSeconds), target);
-        }
-        const double target = std::max(1.0, std::ceil(effectiveMultiplier));
-        const double required = std::max(1.0, target - creditedVideos);
-        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0, required - 1.0, target);
-    };
-    // A carried debt keeps its target and grows it by the multiplier increment, then
-    // takes off what the debt day actually got; the floor keeps a nearly cleared debt at
-    // the base. Carry needs the stored unit to match the active mode.
-    auto insertChainedAutoSaveFor = [&](QDate day, double watched, int completed,
-                                        const StreakPendingDebt& pending) {
-        const bool sameUnit = (pending.unit == QStringLiteral("videos")) == !rule.timeMode;
-        if (!carryProgress || !sameUnit)
-            return insertAutoSaveFor(day);
-        const double outstanding = pending.baseAmount + pending.debtAmount;
-        // Rows written before debt_target existed recover it from the chain; a carried
-        // row keeps the next target growing from the one it was created with.
-        const double chainTarget = rule.timeMode
-            ? rule.targetSeconds * (multiplier + increment * std::max(0, autoConsecutive - 1))
-            : std::ceil(multiplier + increment * std::max(0, autoConsecutive - 1));
-        const double previousTarget = pending.target > 0.0 ? pending.target : chainTarget;
-        const double credit = std::max(0.0, previousTarget - outstanding);
-        if (rule.timeMode) {
-            const double nextTarget = previousTarget + rule.targetSeconds * increment;
-            const double nextRequired = std::max(rule.targetSeconds, nextTarget - credit - watched);
-            return db->insertStreakAutoSave(day, QStringLiteral("seconds"), rule.targetSeconds,
-                std::max(0.0, nextRequired - rule.targetSeconds), nextTarget);
-        }
-        const double nextTarget = std::ceil(previousTarget + increment);
-        const double nextRequired = std::max(1.0, nextTarget - credit - completed);
-        return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0,
-            nextRequired - 1.0, nextTarget);
-    };
-
     // A gap is only worth spending resources on when every day in it can be covered.
     const bool openDebt = db->getPendingStreakDebt(watermark.addDays(1)).valid;
     const int daysToCover = watermark.daysTo(yesterday) + (openDebt ? 1 : 0);
@@ -5134,47 +5307,137 @@ void MainWindow::reconcileStreakSaves()
     const int daysCoverable = freezeStockAtStart + slotsLeft;
     const bool gapCoverable = daysToCover <= daysCoverable;
 
-    for (QDate day = watermark.addDays(1); day <= yesterday; day = day.addDays(1)) {
+    int freezeStock = freezeStockAtStart;
+    const bool freezeForDebtEligible = freezeFirst && freezeEnabled && maxStock > 0 && freezeStock > 0;
+
+    enum class DayCycle { Next, Break, Abort };
+
+    // One day can be decided more than once: a freeze that takes the borrowed day over, a
+    // chain write that was rolled back, and a failed save all hand the day to the next
+    // branch of the order decideStreakDay names.
+    auto runDay = [&](const QDate& day) -> DayCycle {
         const double watched = db->getWatchedSecondsOn(day);
         const int completed = db->getCompletedVideosOn(day);
         const bool baseMet = rule.timeMode ? (watched >= rule.targetSeconds) : (completed >= 1);
-
-        // 1) A debt carried by an earlier auto save is due on this day.
         const StreakPendingDebt pending = db->getPendingStreakDebt(day);
+        const QPair<QString, QString> existingSave = db->getStreakSaveKindStatus(day);
+
+        StreakDayDecisionInput input;
+        input.baseMet = baseMet;
+        input.pendingDebt = pending.valid;
         if (pending.valid) {
             const double storedRequired = pending.baseAmount + pending.debtAmount;
             const bool storedMet = (pending.unit == QStringLiteral("videos"))
                 ? (completed >= static_cast<int>(std::lround(storedRequired)))
                 : (watched >= storedRequired);
-            if (storedMet && baseMet) {
+            input.pendingDebtMet = storedMet && baseMet;
+            input.pendingUnitVideos = pending.unit == QStringLiteral("videos");
+            input.pendingBase = pending.baseAmount;
+            input.pendingDebtAmount = pending.debtAmount;
+            input.pendingTarget = pending.target;
+        }
+        input.gapCoverable = gapCoverable;
+        input.autoConsecutive = autoConsecutive;
+        input.freezeStock = freezeStock;
+        input.watched = watched;
+        input.completed = completed;
+        input.existingSave = !existingSave.first.isEmpty();
+
+        auto failDebt = [&]() -> DayCycle {
+            chainAtEnd = autoConsecutive;
+            // The walked range is stamped before the run is measured and the save is resolved
+            // after it: the borrowed day only counts while its save is still pending, and the
+            // days the loop passed need rows to lengthen the run.
+            if (!db->stampStreakDays(watermark.addDays(1), day, rule))
+                return DayCycle::Abort;
+            lostDays = db->getStreakRunEndingAt(day, rule);
+            if (lostDays == 0)
+                lostDays = db->getStreakRunEndingAt(day.addDays(-1), rule);
+            db->resolveStreakAutoSave(pending.savedDate, false);
+            autoConsecutive = 0;
+            failure = true;
+            failedDebtDate = pending.savedDate;
+            failedDebtUnit = pending.unit;
+            failedRequired = pending.baseAmount + pending.debtAmount;
+            return DayCycle::Break;
+        };
+        auto failBreak = [&]() -> DayCycle {
+            chainAtEnd = autoConsecutive;
+            if (!db->stampStreakDays(watermark.addDays(1), day, rule))
+                return DayCycle::Abort;
+            lostDays = db->getStreakRunEndingAt(day.addDays(-1), rule);
+            autoConsecutive = 0;
+            streakBroken = true;
+            return DayCycle::Break;
+        };
+        auto insertAutoSave = [&](const StreakDayDecision& decision) {
+            if (rule.timeMode) {
+                return db->insertStreakAutoSave(day, QStringLiteral("seconds"), rule.targetSeconds,
+                    std::max(0.0, decision.required - rule.targetSeconds), decision.target);
+            }
+            return db->insertStreakAutoSave(day, QStringLiteral("videos"), 1.0,
+                decision.required - 1.0, decision.target);
+        };
+
+        // A failed database step narrows the remaining save options so re-deciding lands on
+        // the branch the original chain would try next.
+        StreakChainSettings active = chainSettings;
+        for (;;) {
+            const bool freezeForDebt = active.freezeConsumeFirst && active.freezeEnabled
+                && active.freezeMaxStock > 0 && input.freezeStock > 0;
+            const StreakDayDecision decision = decideStreakDay(active, input);
+            switch (decision.action) {
+            case StreakDayAction::DebtPaid:
                 db->resolveStreakAutoSave(pending.savedDate, true);
                 debtsPaid++;
                 autoConsecutive = 0;
-                continue;
-            }
-            if (!saveEnabled) {
+                return DayCycle::Next;
+            case StreakDayAction::LapseDebt:
                 db->resolveStreakAutoSave(pending.savedDate, false);
                 autoConsecutive = 0;
+                return DayCycle::Next;
+            case StreakDayAction::FreezeForDebt:
+                if (db->consumeStreakFreeze(pending.savedDate)) {
+                    freezesUsed++;
+                    freezeStock--;
+                    autoConsecutive = 0;
+                    // The freeze took the borrowed day over; this day still needs its own save.
+                    input.pendingDebt = false;
+                    input.autoConsecutive = 0;
+                    input.freezeStock = freezeStock;
+                    continue;
+                }
+                if (!freezeForDebt)
+                    return failDebt();
+                // The first-choice freeze could not be spent; the chain, else the break.
+                input.freezeStock = 0;
+                input.autoConsecutive = autoConsecutive;
                 continue;
-            }
-            // A freeze wipes the debt out; otherwise it rolls into a new auto save for
-            // this day until the consecutive limit is spent.
-            const bool freezeForDebt = freezeFirst && freezeAvailable();
-            if (gapCoverable && freezeForDebt && db->consumeStreakFreeze(pending.savedDate)) {
-                freezesUsed++;
-                autoConsecutive = 0;
-                // The freeze took the borrowed day over; this day still needs its own save.
-            } else if (gapCoverable && autoSlotFree() && db->db.transaction()) {
-                const bool wrote = insertChainedAutoSaveFor(day, watched, completed, pending);
+            case StreakDayAction::ChainAutoSave: {
+                if (!db->db.transaction()) {
+                    if (freezeForDebtEligible)
+                        return failDebt();
+                    if (gapCoverable && freezeStock > 0 && db->consumeStreakFreeze(pending.savedDate)) {
+                        freezesUsed++;
+                        freezeStock--;
+                        autoConsecutive = 0;
+                        input.pendingDebt = false;
+                        input.autoConsecutive = 0;
+                        input.freezeStock = freezeStock;
+                        continue;
+                    }
+                    return failDebt();
+                }
+                const bool wrote = insertAutoSave(decision);
                 const bool saved = wrote || db->isStreakDaySaved(day);
                 const bool applied = saved && db->applyStreakAutoSave(pending.savedDate);
                 if (applied && db->db.commit()) {
                     autoDays++;
                     autoConsecutive++;
-                    continue;
+                    return DayCycle::Next;
                 }
                 // A commit that failed must not advance the chain; roll back and let the
-                // freeze branch below take the borrowed day over.
+                // day's own save decision take over.
                 db->db.rollback();
                 if (qMainApp && qMainApp->logger) {
                     qMainApp->logger->log(
@@ -5182,90 +5445,68 @@ void MainWindow::reconcileStreakSaves()
                             .arg(day.toString(QStringLiteral("yyyy-MM-dd"))),
                         "Stats");
                 }
-            } else if (gapCoverable && !freezeForDebt && freezeAvailable()
-                && db->consumeStreakFreeze(pending.savedDate)) {
-                freezesUsed++;
-                autoConsecutive = 0;
-            } else {
-                chainAtEnd = autoConsecutive;
-                // The walked range is stamped before the run is measured and the save is resolved
-                // after it: the borrowed day only counts while its save is still pending, and the
-                // days the loop passed need rows to lengthen the run.
-                if (!db->stampStreakDays(watermark.addDays(1), day, rule))
-                    return;
-                lostDays = db->getStreakRunEndingAt(day, rule);
-                if (lostDays == 0)
-                    lostDays = db->getStreakRunEndingAt(day.addDays(-1), rule);
-                db->resolveStreakAutoSave(pending.savedDate, false);
-                autoConsecutive = 0;
-                failure = true;
-                failedDebtDate = pending.savedDate;
-                failedDebtUnit = pending.unit;
-                failedRequired = storedRequired;
-                break;
+                input.pendingDebt = false;
+                input.autoConsecutive = autoConsecutive;
+                input.freezeStock = freezeStock;
+                active = chainSettings;
+                continue;
             }
-        }
-
-        // 2) A day that meets the base target leaves the chain and the debt behind.
-        if (baseMet) {
-            autoConsecutive = 0;
-            continue;
-        }
-
-        if (!saveEnabled) {
-            // The streak is allowed to lapse while saves are off; don't carry an
-            // old escalation chain into a later re-enable.
-            autoConsecutive = 0;
-            continue;
-        }
-
-        // A day an interrupted earlier run already saved must not spend another freeze
-        // or chain slot; only the chain position is restored.
-        const QPair<QString, QString> existingSave = db->getStreakSaveKindStatus(day);
-        if (!existingSave.first.isEmpty()) {
-            if (existingSave.first == QStringLiteral("auto")) {
-                if (existingSave.second == QStringLiteral("paid"))
+            case StreakDayAction::None:
+            case StreakDayAction::Lapse:
+                autoConsecutive = 0;
+                return DayCycle::Next;
+            case StreakDayAction::SkipExistingSave:
+                if (existingSave.first == QStringLiteral("auto")) {
+                    if (existingSave.second == QStringLiteral("paid"))
+                        autoConsecutive = 0;
+                    else
+                        autoConsecutive++;
+                } else {
                     autoConsecutive = 0;
-                else
+                }
+                return DayCycle::Next;
+            case StreakDayAction::FreezeDay:
+                if (db->consumeStreakFreeze(day)) {
+                    freezesUsed++;
+                    freezeDays++;
+                    freezeStock--;
+                    autoConsecutive = 0;
+                    return DayCycle::Next;
+                }
+                if (freezeForDebt) {
+                    // The freeze-first slot failed; the auto slot is next, then a plain freeze.
+                    active.freezeConsumeFirst = false;
+                    input.freezeStock = freezeStock;
+                    input.autoConsecutive = autoConsecutive;
+                    continue;
+                }
+                return failBreak();
+            case StreakDayAction::AutoSaveDay:
+                if (insertAutoSave(decision)) {
+                    autoDays++;
                     autoConsecutive++;
-            } else {
-                autoConsecutive = 0;
+                    return DayCycle::Next;
+                }
+                // Only the freeze fallback is left once the auto save write failed.
+                active.autoEnabled = false;
+                active.freezeConsumeFirst = false;
+                input.freezeStock = freezeStock;
+                input.autoConsecutive = autoConsecutive;
+                continue;
+            case StreakDayAction::BreakDebt:
+                return failDebt();
+            case StreakDayAction::Break:
+                return failBreak();
             }
-            continue;
         }
+    };
 
-        // 3) A freeze is the cleanest save: no debt, and it ends the auto chain.
-        if (gapCoverable && freezeFirst && freezeAvailable() && db->consumeStreakFreeze(day)) {
-            freezesUsed++;
-            freezeDays++;
-            autoConsecutive = 0;
-            continue;
-        }
-
-        // 4) Auto save: one chain slot, target scaled by the multiplier and the chain position.
-        if (gapCoverable && autoSlotFree()
-            && insertAutoSaveFor(day, carryProgress ? watched : 0.0, carryProgress ? completed : 0)) {
-            autoDays++;
-            autoConsecutive++;
-            continue;
-        }
-
-        // 5) Auto first is off, or the chain limit is spent: use a freeze if one is left.
-        if (gapCoverable && freezeAvailable() && db->consumeStreakFreeze(day)) {
-            freezesUsed++;
-            freezeDays++;
-            autoConsecutive = 0;
-            continue;
-        }
-
-        // 6) Nothing can save this day: the streak ends here.
-        chainAtEnd = autoConsecutive;
-        if (!db->stampStreakDays(watermark.addDays(1), day, rule))
+    for (QDate day = watermark.addDays(1); day <= yesterday; day = day.addDays(1)) {
+        const DayCycle outcome = runDay(day);
+        if (outcome == DayCycle::Abort)
             return;
-        lostDays = db->getStreakRunEndingAt(day.addDays(-1), rule);
-        autoConsecutive = 0;
-        streakBroken = true;
-        break;
+        if (outcome == DayCycle::Break)
+            break;
     }
 
     // The loop stops at a break, so the days it never reached are logged here.

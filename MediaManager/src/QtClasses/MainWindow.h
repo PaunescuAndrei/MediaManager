@@ -28,6 +28,7 @@
 #include <QHash>
 #include "VideoData.h"
 #include "definitions.h"
+#include "streakDecision.h"
 #include "MascotController.h"
 #include <QMutex>
 
@@ -220,6 +221,7 @@ public:
     static StreakRule streakRuleFromConfig(Config* config);
     StreakRule currentStreakRule() const;
     StreakRepairReport repairStreakHistory(QString* summary);
+    StreakProjection projectStreakMisses(const StreakProjectionInputs& inputs, int misses);
     void checkPersonalBests(int videosToday, double watchedTodaySec);
     void incrementCounterVar(int value = 1);
     bool applyPostWatchAdjustments(const QString& videoType, int videoId, bool increment, double watchedProgressOverride = 0.0, bool useOverrideProgress = false, bool suppressMinusCounter = false, double actualWatchTimeDelta = 0.0, bool skipSvRecalc = false);

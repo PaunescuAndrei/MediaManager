@@ -163,6 +163,7 @@
     <ClInclude Include="src\general\config.h" />
     <ClInclude Include="src\general\crashhandler.h" />
     <ClInclude Include="src\general\definitions.h" />
+    <ClInclude Include="src\general\streakDecision.h" />
     <ClInclude Include="src\general\EventLock.h" />
     <ClInclude Include="src\general\FilterSettings.h" />
     <QtMoc Include="src\general\CalculateBpmManager.h" />

@@ -459,6 +459,9 @@
     <ClInclude Include="src\general\definitions.h">
       <Filter>Header Files\general</Filter>
     </ClInclude>
+    <ClInclude Include="src\general\streakDecision.h">
+      <Filter>Header Files\general</Filter>
+    </ClInclude>
     <ClInclude Include="src\general\PlayerCommands.h">
       <Filter>Header Files\general</Filter>
     </ClInclude>

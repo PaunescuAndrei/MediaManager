@@ -10,6 +10,7 @@
 #include <QSpinBox>
 #include <QDoubleSpinBox>
 #include <QSignalBlocker>
+#include <QClipboard>
 #include "flowlayout.h"
 #include <QCheckBox>
 #include <QGroupBox>
@@ -294,6 +295,148 @@ void SettingsDialog::setupGeneralPage(MainWindow* mw)
     this->ui.dailyProgressIntervalSpinBox->setValue(config->get("daily_progress_check_interval_seconds").toInt());
 }
 
+namespace {
+
+QString projectionAmountText(double amount, bool timeMode)
+{
+    return utils::formatStreakAmount(amount,
+        timeMode ? QStringLiteral("seconds") : QStringLiteral("videos"));
+}
+
+QString projectionDayText(const QDate& today, const QDate& day)
+{
+    if (day == today)
+        return QStringLiteral("Today");
+    if (day == today.addDays(1))
+        return QStringLiteral("Tomorrow");
+    return QStringLiteral("+%1 days").arg(today.daysTo(day));
+}
+
+// The projection is read-only: it runs the same decision code the reconciler uses and
+// paints the result. Nothing here writes streak state.
+void showStreakProjectionDialog(QWidget* parent, MainWindow* mw, const StreakProjectionInputs& inputs)
+{
+    QDialog dialog(parent);
+    dialog.setWindowTitle(QStringLiteral("Streak projection"));
+    dialog.resize(600, 420);
+    dialog.setSizeGripEnabled(true);
+
+    QVBoxLayout* layout = new QVBoxLayout(&dialog);
+
+    QLabel* stateLabel = new QLabel(&dialog);
+    stateLabel->setWordWrap(true);
+    layout->addWidget(stateLabel);
+
+    QLabel* noteLabel = new QLabel(QStringLiteral("Using the settings currently shown in this dialog."), &dialog);
+    noteLabel->setWordWrap(true);
+    noteLabel->setStyleSheet("color: #AAAAAA;");
+    layout->addWidget(noteLabel);
+
+    QHBoxLayout* missRow = new QHBoxLayout();
+    QLabel* missLabel = new QLabel(QStringLiteral("Consecutive missed days:"), &dialog);
+    QSpinBox* missSpin = new QSpinBox(&dialog);
+    missSpin->setRange(1, 30);
+    missSpin->setValue(inputs.maxConsecutive > 0 ? inputs.maxConsecutive : 7);
+    missRow->addWidget(missLabel);
+    missRow->addWidget(missSpin);
+    missRow->addStretch();
+    layout->addLayout(missRow);
+
+    QTableWidget* table = new QTableWidget(0, 5, &dialog);
+    table->setHorizontalHeaderLabels({
+        QStringLiteral("Day"), QStringLiteral("Outcome"),
+        QStringLiteral("Auto-save target"), QStringLiteral("Owed next day"),
+        QStringLiteral("Freeze instead") });
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionMode(QAbstractItemView::NoSelection);
+    table->verticalHeader()->setVisible(false);
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setStretchLastSection(true);
+    layout->addWidget(table, 1);
+
+    QLabel* resultLabel = new QLabel(&dialog);
+    resultLabel->setWordWrap(true);
+    layout->addWidget(resultLabel);
+
+    QHBoxLayout* buttonRow = new QHBoxLayout();
+    buttonRow->addStretch();
+    QPushButton* copyButton = new QPushButton(QStringLiteral("Copy"), &dialog);
+    QPushButton* closeButton = new QPushButton(QStringLiteral("Close"), &dialog);
+    buttonRow->addWidget(copyButton);
+    buttonRow->addWidget(closeButton);
+    layout->addLayout(buttonRow);
+
+    QObject::connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+    QObject::connect(copyButton, &QPushButton::clicked, &dialog, [table]() {
+        QStringList rows;
+        for (int row = 0; row < table->rowCount(); ++row) {
+            QStringList cells;
+            for (int column = 0; column < table->columnCount(); ++column) {
+                const QTableWidgetItem* item = table->item(row, column);
+                cells << (item ? item->text() : QString());
+            }
+            rows << cells.join(QLatin1Char('\t'));
+        }
+        QApplication::clipboard()->setText(rows.join(QLatin1Char('\n')));
+    });
+
+    const QDate today = QDate::currentDate();
+    auto repopulate = [&]() {
+        const StreakProjection projection = mw->projectStreakMisses(inputs, missSpin->value());
+        stateLabel->setText(projection.stateSummary);
+        resultLabel->setText(projection.resultSummary);
+        table->setRowCount(static_cast<int>(projection.steps.size()));
+        for (int row = 0; row < static_cast<int>(projection.steps.size()); ++row) {
+            const StreakProjectionStep& step = projection.steps.at(row);
+            QString outcome;
+            QString targetText = QStringLiteral("—");
+            QString owedText = QStringLiteral("—");
+            switch (step.action) {
+            case StreakProjectionStep::Action::Freeze:
+                outcome = step.debtFreezeUsed
+                    ? QStringLiteral("Freeze (debt + day)")
+                    : QStringLiteral("Freeze");
+                owedText = projectionAmountText(step.required, inputs.timeMode);
+                break;
+            case StreakProjectionStep::Action::AutoSave:
+                outcome = step.debtFreezeUsed
+                    ? QStringLiteral("Auto-save (debt freeze)")
+                    : QStringLiteral("Auto-save");
+                targetText = projectionAmountText(step.target, inputs.timeMode);
+                owedText = projectionAmountText(step.required, inputs.timeMode);
+                break;
+            case StreakProjectionStep::Action::Break:
+                outcome = QStringLiteral("Break");
+                break;
+            }
+            // A freeze row is already covered, so a purchase is only an option on the others.
+            const QString freezeText = (step.action == StreakProjectionStep::Action::Freeze
+                || step.freezePrice < 0)
+                ? QStringLiteral("—")
+                : QStringLiteral("%1 pts").arg(step.freezePrice);
+            const QString cells[] = {
+                projectionDayText(today, step.day), outcome, targetText, owedText, freezeText };
+            for (int column = 0; column < 5; ++column) {
+                QTableWidgetItem* item = table->item(row, column);
+                if (!item) {
+                    item = new QTableWidgetItem();
+                    table->setItem(row, column, item);
+                }
+                item->setText(cells[column]);
+            }
+        }
+        table->resizeColumnsToContents();
+    };
+    QObject::connect(missSpin, QOverload<int>::of(&QSpinBox::valueChanged), &dialog,
+                     [&repopulate](int) { repopulate(); });
+
+    repopulate();
+    utils::cloak_until_first_paint(&dialog);
+    dialog.exec();
+}
+
+} // namespace
+
 void SettingsDialog::setupStreaksPage(MainWindow* mw)
 {
     Config* config = mw->App->config;
@@ -492,6 +635,47 @@ void SettingsDialog::setupStreaksPage(MainWindow* mw)
     });
 
     pageLayout->addWidget(streakHistoryGroup);
+
+    // --- Projection ---
+    QGroupBox* streakProjectionGroup = new QGroupBox("Projection");
+    QVBoxLayout* projectionLayout = new QVBoxLayout(streakProjectionGroup);
+    projectionLayout->setSpacing(4);
+
+    QLabel* projectionHint = new QLabel(
+        "Runs the streak-save rules over a run of missed days, using the settings on this page.");
+    projectionHint->setWordWrap(true);
+    projectionHint->setStyleSheet("color: #AAAAAA;");
+    projectionLayout->addWidget(projectionHint);
+
+    QPushButton* simulateStreakButton = new QPushButton("Simulate missed days...");
+    simulateStreakButton->setToolTip(
+        "Projects how many consecutive missed days the streak survives.\n"
+        "Assumes nothing is watched on the missed days and that MediaManager runs every day.");
+    projectionLayout->addWidget(simulateStreakButton);
+
+    connect(simulateStreakButton, &QPushButton::clicked, this, [this, mw]() {
+        if (!mw)
+            return;
+        StreakProjectionInputs inputs;
+        inputs.timeMode = streakDailyTimeTargetSpinBox->value() > 0;
+        inputs.baseSeconds = streakDailyTimeTargetSpinBox->value() * 60.0;
+        inputs.baseVideos = 1;
+        inputs.saveEnabled = streakSaveEnabled->isChecked();
+        inputs.autoEnabled = streakAutoSaveEnabled->isChecked();
+        inputs.freezeEnabled = streakFreezeEnabled->isChecked();
+        inputs.multiplier = streakAutoSaveMultiplierSpinBox->value();
+        inputs.increment = streakAutoSaveMultiplierIncrementSpinBox->value();
+        inputs.maxConsecutive = streakAutoSaveMaxConsecutiveSpinBox->value();
+        inputs.carryProgress = streakDebtCarryProgressCheckBox->isChecked();
+        inputs.consumeFirst = streakFreezeConsumeFirstCheckBox->isChecked();
+        inputs.freezeMaxStock = streakFreezeMaxStockSpinBox->value();
+        inputs.freezeBasePrice = streakFreezeBasePriceSpinBox->value();
+        inputs.freezePriceIncrement = streakFreezePriceIncrementSpinBox->value();
+        inputs.freezePriceResetDays = streakFreezePriceResetDaysSpinBox->value();
+        showStreakProjectionDialog(this, mw, inputs);
+    });
+
+    pageLayout->addWidget(streakProjectionGroup);
     pageLayout->addStretch();
 
     scrollArea->setWidget(pageContent);

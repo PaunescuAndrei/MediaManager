@@ -328,6 +328,10 @@ void Config::init_defaults() {
 		{"shoko_password", ""},
 		{"shoko_import_playlist", ""},
 		{"shoko_import_random_item", "True"},
+		{"shoko_playlist_id", ""},
+		{"shoko_playlist_name", ""},
+		{"shoko_move_after_insert", "True"},
+		{"shoko_move_to_playlist_id", ""},
 	});
 
 	group("next", {

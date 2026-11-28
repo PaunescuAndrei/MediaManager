@@ -4,6 +4,17 @@
 class shokoAPI
 {
 public:
+	struct NextItem {
+		QString itemId = "";
+		QString title = "";
+		QString episodeLabel = "";
+		QStringList files = QStringList();
+		bool exhausted = false;
+		// Only meaningful when exhausted: "empty", "all-watched" or "no-files". "" means the server
+		// is older and did not say why.
+		QString reason = "";
+		int itemCount = 0;
+	};
 	QNetworkAccessManager* mgr;
 	QString host_ip;
 	QString apikey = "";
@@ -11,17 +22,11 @@ public:
 	bool auth();
 	bool is_auth();
 	QJsonArray get_playlists();
-	QJsonObject get_playlist(QString PlaylistName, QJsonArray playlists);
-	QJsonObject get_playlist(QString PlaylistName);
-	bool update_playlist(QString PlaylistName, QJsonObject playlist_obj);
-	bool update_playlist_items(QString PlaylistName, QString PlaylistItems);
-	bool check_if_exists(QString id);
-	QPair<QString, QString> get_first_item(QString items_input);
-	QPair<QString, QString> get_random_item(QString items_input);
-	QString combine_items(QString old_items_input, QString new_items_input);
-	int clean_playlists();
-	QJsonArray get_import_folders();
-	QStringList get_files(QString id, QString type);
+	// scope "item" asks the plugin for one whole playlist entry with all of its files (watch state
+	// ignored), which is what MediaManager always inserted. "episode" walks unwatched files instead.
+	// An empty strategy follows the playlist's own order; "head" forces position order and "random"
+	// shuffles for this call only.
+	NextItem get_next(QString playlistId, QString scope = QStringLiteral("item"), QString strategy = QString());
+	bool move_item(QString playlistId, QString itemId, QString toPlaylistId);
 	~shokoAPI();
 };
-

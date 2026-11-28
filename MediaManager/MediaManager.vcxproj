@@ -54,7 +54,6 @@
     <ClCompile Include="src\general\MascotVideoSlot.cpp" />
     <ClCompile Include="src\general\MusicPlayer.cpp" />
     <ClCompile Include="src\general\RawInputKeyboard.cpp" />
-    <ClCompile Include="src\general\shokoDB.cpp" />
     <ClCompile Include="src\general\shokoAPI.cpp" />
     <ClCompile Include="src\general\SoundPlayer.cpp" />
     <ClCompile Include="src\general\ThreadedMediaPlayer.cpp" />
@@ -181,7 +180,6 @@
     <ClInclude Include="src\QtClasses\MascotMediaSource.h" />
     <ClInclude Include="src\general\MusicPlayer.h" />
     <ClInclude Include="src\general\RawInputKeyboard.h" />
-    <ClInclude Include="src\general\shokoDB.h" />
     <ClInclude Include="src\general\shokoAPI.h" />
     <ClInclude Include="src\general\SoundPlayer.h" />
     <ClInclude Include="src\general\sqliteDB.h" />

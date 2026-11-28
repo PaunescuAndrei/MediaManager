@@ -190,9 +190,6 @@
     <ClCompile Include="src\general\MusicPlayer.cpp">
       <Filter>Source Files\general</Filter>
     </ClCompile>
-    <ClCompile Include="src\general\shokoDB.cpp">
-      <Filter>Source Files\general</Filter>
-    </ClCompile>
     <ClCompile Include="src\general\SoundPlayer.cpp">
       <Filter>Source Files\general</Filter>
     </ClCompile>
@@ -400,9 +397,6 @@
       <Filter>Header Files\general</Filter>
     </QtMoc>
     <ClInclude Include="src\general\MusicPlayer.h">
-      <Filter>Header Files\general</Filter>
-    </ClInclude>
-    <ClInclude Include="src\general\shokoDB.h">
       <Filter>Header Files\general</Filter>
     </ClInclude>
     <ClInclude Include="src\general\sqliteDB.h">

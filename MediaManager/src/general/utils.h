@@ -111,8 +111,7 @@ namespace utils {
 	inline long double normalize(long double x, long double maxVal);
 	long double stalenessScore(qint64 lastWatched, qint64 lastSkipped,
 	                           qint64 minWatch, qint64 maxWatch,
-	                           qint64 minSkip, qint64 maxSkip,
-	                           long double skipWeight, long double biasStaleness);
+	                           qint64 minSkip, qint64 maxSkip, long double skipWeight);
 	QList<long double> calculateWeights(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double maxViews, long double maxRating, long double maxTagsWeight, long double maxBpm, long double no_views_weight, long double no_rating_weight, long double no_tags_weight, double stalenessSkipWeight);
 	QString weightedRandomChoice(const QList<VideoWeightedData>& items, QRandomGenerator& generator, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double no_views_weight, long double no_rating_weight, long double no_tags_weight, double stalenessSkipWeight);
 	QMap<int, long double> calculateProbabilities(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double no_views_weight, long double no_rating_weight, long double no_tags_weight, double stalenessSkipWeight);

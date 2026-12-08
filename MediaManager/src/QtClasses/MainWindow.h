@@ -254,7 +254,7 @@ public:
         int firstSourceRow = -1;
     };
     QMap<QString, AuthorVideoModelData> buildAuthorVideoMap(const QString& exclude_author, const QList<VideoWeightedData>& all_videos) const;
-    QList<VideoWeightedData> calculateAuthorWeights(const QMap<QString, AuthorVideoModelData>& author_map, double biasStaleness, double stalenessSkipWeight) const;
+    QList<VideoWeightedData> calculateAuthorWeights(const QMap<QString, AuthorVideoModelData>& author_map, double stalenessSkipWeight) const;
     QVector<int> authorUnwatchedRows(const QString& authorOrPath) const;
     QVector<int> authorUnwatchedSourceRows(const QString& authorOrPath) const;
     int nextAuthorRow(const QVector<int>& rows, int currentRow) const;

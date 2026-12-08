@@ -1758,7 +1758,7 @@
                <widget class="QDoubleSpinBox" name="stalenessSkipMinusSpinBox">
                 <property name="focusPolicy"><enum>Qt::FocusPolicy::StrongFocus</enum></property>
                 <property name="maximum"><double>1.000000000000000</double></property>
-                <property name="toolTip"><string>How much a recent skip cancels the staleness bonus, scaled by the staleness bias: at a bias of 1.0 or more a full skip cancels the whole bonus, at 0.5 only half. 0.0 ignores skips; the penalty never goes below the other weights</string></property>
+                <property name="toolTip"><string>How much a recent skip cancels, applied proportionally to the bias-scaled staleness, so its effect shrinks with the staleness bias. 1.0 = a full skip cancels that whole value, 0.0 = skips are ignored; it never goes below the other weights</string></property>
                 <property name="singleStep"><double>0.010000000000000</double></property>
                </widget>
               </item>
@@ -1960,7 +1960,7 @@
                <widget class="QDoubleSpinBox" name="stalenessSkipPlusSpinBox">
                 <property name="focusPolicy"><enum>Qt::FocusPolicy::StrongFocus</enum></property>
                 <property name="maximum"><double>1.000000000000000</double></property>
-                <property name="toolTip"><string>How much a recent skip cancels the staleness bonus, scaled by the staleness bias: at a bias of 1.0 or more a full skip cancels the whole bonus, at 0.5 only half. 0.0 ignores skips; the penalty never goes below the other weights</string></property>
+                <property name="toolTip"><string>How much a recent skip cancels, applied proportionally to the bias-scaled staleness, so its effect shrinks with the staleness bias. 1.0 = a full skip cancels that whole value, 0.0 = skips are ignored; it never goes below the other weights</string></property>
                 <property name="singleStep"><double>0.010000000000000</double></property>
                </widget>
               </item>

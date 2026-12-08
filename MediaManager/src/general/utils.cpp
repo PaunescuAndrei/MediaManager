@@ -1356,8 +1356,7 @@ long double utils::normalize(long double x, long double maxVal)
 // video's score and an author's mean of video scores mean the same thing.
 long double utils::stalenessScore(qint64 lastWatched, qint64 lastSkipped,
                                   qint64 minWatch, qint64 maxWatch,
-                                  qint64 minSkip, qint64 maxSkip,
-                                  long double skipWeight, long double biasStaleness)
+                                  qint64 minSkip, qint64 maxSkip, long double skipWeight)
 {
 	long double watchStaleness = 0.0L;
 	if (lastWatched < 0) {
@@ -1368,18 +1367,16 @@ long double utils::stalenessScore(qint64 lastWatched, qint64 lastSkipped,
 	// Clamped so the documented [0,1] contract holds even if a caller passes a range that does
 	// not contain the timestamp; an author's mean of these must stay inside [0,1] too.
 	watchStaleness = std::clamp(watchStaleness, 0.0L, 1.0L);
-
 	long double skipPenalty = 0.0L;
 	if (lastSkipped >= 0 && maxSkip > minSkip) {
 		skipPenalty = static_cast<long double>(lastSkipped - minSkip) / static_cast<long double>(maxSkip - minSkip);
 	}
-	// Skip strength is measured in staleness-bias units: at a bias of 1.0 a full skip cancels
-	// the whole bonus, at 0.5 it cancels half. Above 1.0 it stays at the full skip weight, so
-	// raising the bias never makes a skip more aggressive than the knob says. The product is
-	// clamped so a skip can cancel the bonus at most — never turn the component negative.
-	const long double skipStrength = std::clamp(skipPenalty * skipWeight, 0.0L, 1.0L);
-	const long double biasScale = std::clamp(biasStaleness, 0.0L, 1.0L);
-	return watchStaleness * (1.0L - skipStrength * biasScale);
+	// The skip is a proportion of the staleness value the bias produces, not a separate weight:
+	// the component is biasStaleness * watchStaleness * (1 - skipWeight * skipPenalty), so at a
+	// staleness bias of 0.5 a full skip removes half as much as at 1.0. Clamped so a skip can
+	// only cancel that bonus, never turn the component negative.
+	const long double cancelled = std::clamp(skipPenalty * skipWeight, 0.0L, 1.0L);
+	return watchStaleness * (1.0L - cancelled);
 }
 
 QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double maxViews, long double maxRating, long double maxTagsWeight, long double maxBpm, long double no_views_weight, long double no_rating_weight, long double no_tags_weight, double stalenessSkipWeight)
@@ -1438,7 +1435,7 @@ QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items
 				? static_cast<long double>(item.stalenessScore)
 				: utils::stalenessScore(item.lastWatched, item.lastSkipped,
 				                        minWatch, maxWatch, minSkip, maxSkip,
-				                        stalenessSkipWeight, biasStaleness);
+				                        stalenessSkipWeight);
 			weight += score * biasStaleness;
 		}
 

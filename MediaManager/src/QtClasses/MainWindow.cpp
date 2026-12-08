@@ -7032,15 +7032,24 @@ QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, 
         // Aggregate stats in single pass
         double total_views = 0, total_rating = 0, total_tags = 0, total_bpm = 0;
         const int count = data.videos.size();
-        qint64 authorLastWatched = -1, authorLastSkipped = -1;
+        // The watch reference is averaged like the other per-video scores, so an author is aged
+        // from his mean video instead of his most recent one: with the maximum, one recently
+        // added video pinned a whole back catalogue to the fresh end of the pool.
+        long double total_watch_ref = 0.0L;
+        int watch_ref_count = 0;
+        // Skips stay recency-based: a penalty diluted by older skips would let an author that
+        // was just skipped come straight back.
+        qint64 authorLastSkipped = -1;
 
         for (const VideoWeightedData& v : data.videos) {
             total_views += v.views;
             total_rating += v.rating;
             total_tags += v.tagsWeight;
             total_bpm += v.bpm;
-            if (v.lastWatched >= 0 && (authorLastWatched < 0 || v.lastWatched > authorLastWatched))
-                authorLastWatched = v.lastWatched;
+            if (v.lastWatched >= 0) {
+                total_watch_ref += static_cast<long double>(v.lastWatched);
+                ++watch_ref_count;
+            }
             if (v.lastSkipped >= 0 && (authorLastSkipped < 0 || v.lastSkipped > authorLastSkipped))
                 authorLastSkipped = v.lastSkipped;
         }
@@ -7055,7 +7064,9 @@ QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, 
         author_data.rating = count ? total_rating / count : 0.0;
         author_data.tagsWeight = count ? total_tags / count : 0.0;
         author_data.bpm = count ? total_bpm / count : 0.0;
-        author_data.lastWatched = authorLastWatched;
+        author_data.lastWatched = watch_ref_count
+            ? static_cast<qint64>(total_watch_ref / watch_ref_count)
+            : -1;
         author_data.lastSkipped = authorLastSkipped;
 
         author_weighted_data.append(author_data);

@@ -1954,6 +1954,9 @@ void SettingsDialog::setupRandomPage(MainWindow* mw)
     bindSliderToSpinBox(this->ui.bpmBiasMinusSlider, this->ui.bpmBiasMinusSpinBox);
     this->ui.bpmBiasMinusSpinBox->setValue(config->get("random_bpm_bias_minus").toDouble());
 
+    bindSliderToSpinBox(this->ui.stalenessBiasMinusSlider, this->ui.stalenessBiasMinusSpinBox);
+    this->ui.stalenessBiasMinusSpinBox->setValue(config->get("random_staleness_bias_minus").toDouble());
+
     bindSliderToSpinBox(this->ui.noViewsMinusSlider, this->ui.noViewsMinusSpinBox);
     this->ui.noViewsMinusSpinBox->setValue(config->get("random_no_views_weight_minus").toDouble());
 
@@ -1980,6 +1983,9 @@ void SettingsDialog::setupRandomPage(MainWindow* mw)
 
     bindSliderToSpinBox(this->ui.bpmBiasPlusSlider, this->ui.bpmBiasPlusSpinBox);
     this->ui.bpmBiasPlusSpinBox->setValue(config->get("random_bpm_bias_plus").toDouble());
+
+    bindSliderToSpinBox(this->ui.stalenessBiasPlusSlider, this->ui.stalenessBiasPlusSpinBox);
+    this->ui.stalenessBiasPlusSpinBox->setValue(config->get("random_staleness_bias_plus").toDouble());
 
     bindSliderToSpinBox(this->ui.noViewsPlusSlider, this->ui.noViewsPlusSpinBox);
     this->ui.noViewsPlusSpinBox->setValue(config->get("random_no_views_weight_plus").toDouble());

@@ -341,12 +341,20 @@ MainWindow::MainWindow(QWidget *parent,MainApp *App)
         if (multichoiceEnabled && candidates.size() > 1) {
             NextChoiceDialog dialog;
             const bool appendMode = this->appendOnRefreshEnabled();
+            this->beginChoiceDisplaySession();
+            if (!appendMode) {
+                // setup() displays initialCandidates in refresh mode; in append mode it rebuilds from
+                // buildCandidates() instead, so this list is never shown.
+                this->noteChoiceCardsDisplayed(candidates);
+            }
             dialog.setStarIcons(this->active, this->halfactive, this->inactive);
             dialog.setCounterLabel(this->ui.counterLabel);
             dialog.setAppendMode(appendMode);
 
             auto buildCandidates = [&](int count) {
-                return this->buildRandomCandidates(settings, count, false);
+                QList<NextVideoChoice> list = this->buildRandomCandidates(settings, count, false);
+                this->noteChoiceCardsDisplayed(list);
+                return list;
             };
 
             dialog.setup(
@@ -366,8 +374,10 @@ MainWindow::MainWindow(QWidget *parent,MainApp *App)
 
             if (dialog.exec() == QDialog::Accepted) {
                 selectedChoice = dialog.selectedChoice();
+                this->finishChoiceDisplaySession(true, selectedChoice->id);
             }
             else {
+                this->finishChoiceDisplaySession(false, -1);
                 return;
             }
         }
@@ -2008,6 +2018,75 @@ bool MainWindow::appendOnRefreshEnabled() const
     return this->App->config->get_bool("next_multichoice_append_on_refresh");
 }
 
+void MainWindow::beginChoiceDisplaySession() {
+    this->choiceDisplaySession = ChoiceDisplaySession();
+    this->choiceDisplaySession.active = true;
+}
+
+// Mirrors NextChoiceDialog::setChoices(): the same three outcomes (append tail / truncate /
+// replace) decide which cards are on screen, so the skip records agree with the display.
+void MainWindow::noteChoiceCardsDisplayed(const QList<NextVideoChoice>& candidates) {
+    ChoiceDisplaySession& session = this->choiceDisplaySession;
+    if (!session.active) return;
+
+    QList<int> next;
+    next.reserve(candidates.size());
+    for (const NextVideoChoice& choice : candidates) {
+        if (choice.id >= 0) next.append(choice.id);
+    }
+    if (next == session.displayedIds) return;
+
+    auto isPrefix = [](const QList<int>& prefix, const QList<int>& whole) {
+        if (prefix.size() > whole.size()) return false;
+        for (int i = 0; i < prefix.size(); ++i) {
+            if (prefix[i] != whole[i]) return false;
+        }
+        return true;
+    };
+
+    // The dialog's appendMode flips on right-click inside the dialog. toggleAppendMode()
+    // rebuilds the cards before it writes the config, so during the toggle's own rebuild this
+    // read can still see the old mode; that is safe because branch 3 skips only ids absent
+    // from the new list, so a prefix extension records nothing — identical to branch 1.
+    const bool appendMode = this->appendOnRefreshEnabled();
+
+    // 1. Append/roll: the retained cards stay on screen, only the tail is new; nothing skipped.
+    if (appendMode && next.size() > session.displayedIds.size() && isPrefix(session.displayedIds, next)) {
+        session.displayedIds = next;
+        return;
+    }
+    // 2. Truncation: setChoices() keeps the cards it has and drops the excess tail (counter reset).
+    if (next.size() <= session.displayedIds.size() && isPrefix(next, session.displayedIds)) {
+        const QList<int> removed = session.displayedIds.mid(next.size());
+        session.displayedIds = next;
+        if (!removed.isEmpty()) this->App->db->recordChoiceSkipped(removed);
+        return;
+    }
+    // 3. Replace (refresh, or a roll whose prefix changed): every card is rebuilt.
+    const QSet<int> keep(next.cbegin(), next.cend());
+    QList<int> dropped;
+    for (int id : session.displayedIds) {
+        if (!keep.contains(id)) dropped.append(id);
+    }
+    session.displayedIds = next;
+    if (!dropped.isEmpty()) this->App->db->recordChoiceSkipped(dropped);
+}
+
+void MainWindow::finishChoiceDisplaySession(bool accepted, int pickedId) {
+    ChoiceDisplaySession& session = this->choiceDisplaySession;
+    if (!session.active) return;
+    QList<int> skipped;
+    if (accepted && pickedId >= 0) {
+        for (int id : session.displayedIds) {
+            if (id != pickedId) skipped.append(id);
+        }
+    } else {
+        skipped = session.displayedIds;
+    }
+    if (!skipped.isEmpty()) this->App->db->recordChoiceSkipped(skipped);
+    session = ChoiceDisplaySession();
+}
+
 std::optional<NextVideoChoice> MainWindow::buildChoiceFromPath(const QString& path, bool reset_progress) const {
     const QPersistentModelIndex src = this->modelIndexByPath(path);
     if (!src.isValid()) return std::nullopt;
@@ -2071,9 +2150,11 @@ QList<NextVideoChoice> MainWindow::buildRandomCandidates(const NextVideoSettings
     WeightedBiasSettings weighted_settings = this->getWeightedBiasSettings();
     if (!weighted_settings.weighted_random_enabled) {
         weighted_settings.bias_general = 0;
+        weighted_settings.bias_staleness = 0;
     }
     probabilities = utils::calculateProbabilities(pool, weighted_settings.bias_views, weighted_settings.bias_rating,
-        weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.no_views_weight, weighted_settings.no_rating_weight,
+        weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness,
+        weighted_settings.no_views_weight, weighted_settings.no_rating_weight,
         weighted_settings.no_tags_weight);
 
     QRandomGenerator generator;
@@ -2088,7 +2169,8 @@ QList<NextVideoChoice> MainWindow::buildRandomCandidates(const NextVideoSettings
     QList<VideoWeightedData> remaining = pool;
     for (int i = 0; i < picks && !remaining.isEmpty(); ++i) {
         const QString selected_path = utils::weightedRandomChoice(remaining, generator, weighted_settings.bias_views, weighted_settings.bias_rating,
-            weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.no_views_weight, weighted_settings.no_rating_weight, weighted_settings.no_tags_weight);
+            weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness,
+            weighted_settings.no_views_weight, weighted_settings.no_rating_weight, weighted_settings.no_tags_weight);
         if (selected_path.isEmpty()) break;
 
         auto choice = this->buildChoiceFromPath(selected_path, reset_progress);
@@ -2165,7 +2247,10 @@ QList<NextVideoChoice> MainWindow::buildSeriesRandomCandidates(const QPersistent
         // Compute rarity against the full category so the deterministic
         // choice also gets a rarity tier.
         WeightedBiasSettings detBias = this->getWeightedBiasSettings();
-        if (!detBias.weighted_random_enabled) detBias.bias_general = 0;
+        if (!detBias.weighted_random_enabled) {
+            detBias.bias_general = 0;
+            detBias.bias_staleness = 0;
+        }
         this->applyRarities(choices, settings, detBias);
         return choices;
     }
@@ -2180,9 +2265,12 @@ QList<NextVideoChoice> MainWindow::buildSeriesRandomCandidates(const QPersistent
     }
 
     WeightedBiasSettings weighted_settings = this->getWeightedBiasSettings();
-    if (!weighted_settings.weighted_random_enabled) weighted_settings.bias_general = 0;
+    if (!weighted_settings.weighted_random_enabled) {
+        weighted_settings.bias_general = 0;
+        weighted_settings.bias_staleness = 0;
+    }
     QMap<int, long double> probabilities = utils::calculateProbabilities(author_weighted_data, weighted_settings.bias_views, weighted_settings.bias_rating,
-        weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general,
+        weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness,
         weighted_settings.no_views_weight, weighted_settings.no_rating_weight,
         weighted_settings.no_tags_weight);
 
@@ -2195,7 +2283,8 @@ QList<NextVideoChoice> MainWindow::buildSeriesRandomCandidates(const QPersistent
     for (int i = 0; i < picks && !remaining.isEmpty(); ++i) {
         QString selected_path = utils::weightedRandomChoice(remaining, generator,
             weighted_settings.bias_views, weighted_settings.bias_rating, weighted_settings.bias_tags, weighted_settings.bias_bpm,
-            weighted_settings.bias_general, weighted_settings.no_views_weight, weighted_settings.no_rating_weight,
+            weighted_settings.bias_general, weighted_settings.bias_staleness,
+            weighted_settings.no_views_weight, weighted_settings.no_rating_weight,
             weighted_settings.no_tags_weight);
 
         if (selected_path.isEmpty()) break;
@@ -2235,7 +2324,7 @@ void MainWindow::applyRarities(QList<NextVideoChoice>& choices,
     QMap<int, long double> fullProbabilities = utils::calculateProbabilities(fullPool,
         bias.bias_views, bias.bias_rating,
         bias.bias_tags, bias.bias_bpm,
-        bias.bias_general,
+        bias.bias_general, bias.bias_staleness,
         bias.no_views_weight, bias.no_rating_weight,
         bias.no_tags_weight);
     utils::computeRarities(choices, fullProbabilities,
@@ -2317,6 +2406,12 @@ bool MainWindow::NextVideo(NextVideoModes::Mode mode, bool increment, bool updat
         if (offerChoiceDialog) {
             NextChoiceDialog dialog;
             const bool appendMode = this->appendOnRefreshEnabled();
+            this->beginChoiceDisplaySession();
+            if (!appendMode) {
+                // setup() displays initialCandidates in refresh mode; in append mode it rebuilds from
+                // buildCandidates() instead, so this list is never shown.
+                this->noteChoiceCardsDisplayed(candidates);
+            }
 
             dialog.setStarIcons(this->active, this->halfactive, this->inactive);
             dialog.setCounterLabel(this->ui.counterLabel);
@@ -2330,6 +2425,7 @@ bool MainWindow::NextVideo(NextVideoModes::Mode mode, bool increment, bool updat
                     bool continuedSeries = false;
                     result = this->buildSeriesRandomCandidates(currentSrcIdx, settings, count, continuedSeries);
                 }
+                this->noteChoiceCardsDisplayed(result);
                 return result;
             };
 
@@ -2348,8 +2444,10 @@ bool MainWindow::NextVideo(NextVideoModes::Mode mode, bool increment, bool updat
 
             if (dialog.exec() == QDialog::Accepted) {
                 selectedChoice = dialog.selectedChoice();
+                this->finishChoiceDisplaySession(true, selectedChoice->id);
             }
             else {
+                this->finishChoiceDisplaySession(false, -1);
                 return false;
             }
         }
@@ -2379,6 +2477,9 @@ bool MainWindow::NextVideo(NextVideoModes::Mode mode, bool increment, bool updat
     }
 
     video_changed = this->applyNextChoice(selectedChoice);
+    if (skipped && video_changed && currentSrcIdx.isValid() && currentId >= 0) {
+        this->App->db->recordChoiceSkipped(QList<int>{ currentId });
+    }
     this->App->db->db.commit();
 
     if (currentSrcIdx.isValid() && currentId >= 0) {
@@ -3467,6 +3568,7 @@ void MainWindow::applySettings(SettingsDialog* dialog) {
     config->set("random_rating_bias_minus", QString::number(dialog->ui.ratingBiasMinusSpinBox->value()));
     config->set("random_tags_bias_minus", QString::number(dialog->ui.tagsBiasMinusSpinBox->value()));
     config->set("random_bpm_bias_minus", QString::number(dialog->ui.bpmBiasMinusSpinBox->value()));
+    config->set("random_staleness_bias_minus", QString::number(dialog->ui.stalenessBiasMinusSpinBox->value()));
     config->set("random_no_views_weight_minus", QString::number(dialog->ui.noViewsMinusSpinBox->value()));
     config->set("random_no_ratings_weight_minus", QString::number(dialog->ui.noRatingMinusSpinBox->value()));
     config->set("random_no_tags_weight_minus", QString::number(dialog->ui.noTagsMinusSpinBox->value()));
@@ -3483,6 +3585,7 @@ void MainWindow::applySettings(SettingsDialog* dialog) {
     config->set("random_rating_bias_plus", QString::number(dialog->ui.ratingBiasPlusSpinBox->value()));
     config->set("random_tags_bias_plus", QString::number(dialog->ui.tagsBiasPlusSpinBox->value()));
     config->set("random_bpm_bias_plus", QString::number(dialog->ui.bpmBiasPlusSpinBox->value()));
+    config->set("random_staleness_bias_plus", QString::number(dialog->ui.stalenessBiasPlusSpinBox->value()));
     config->set("random_no_views_weight_plus", QString::number(dialog->ui.noViewsPlusSpinBox->value()));
     config->set("random_no_ratings_weight_plus", QString::number(dialog->ui.noRatingPlusSpinBox->value()));
     config->set("random_no_tags_weight_plus", QString::number(dialog->ui.noTagsPlusSpinBox->value()));
@@ -3678,6 +3781,7 @@ WeightedBiasSettings MainWindow::getWeightedBiasSettings() const {
         settings.bias_rating = this->App->config->get("random_rating_bias_plus").toDouble();
         settings.bias_tags = this->App->config->get("random_tags_bias_plus").toDouble();
         settings.bias_bpm = this->App->config->get("random_bpm_bias_plus").toDouble();
+        settings.bias_staleness = this->App->config->get("random_staleness_bias_plus").toDouble();
         settings.no_views_weight = this->App->config->get("random_no_views_weight_plus").toDouble();
         settings.no_rating_weight = this->App->config->get("random_no_ratings_weight_plus").toDouble();
         settings.no_tags_weight = this->App->config->get("random_no_tags_weight_plus").toDouble();
@@ -3689,6 +3793,7 @@ WeightedBiasSettings MainWindow::getWeightedBiasSettings() const {
         settings.bias_rating = this->App->config->get("random_rating_bias_minus").toDouble();
         settings.bias_tags = this->App->config->get("random_tags_bias_minus").toDouble();
         settings.bias_bpm = this->App->config->get("random_bpm_bias_minus").toDouble();
+        settings.bias_staleness = this->App->config->get("random_staleness_bias_minus").toDouble();
         settings.no_views_weight = this->App->config->get("random_no_views_weight_minus").toDouble();
         settings.no_rating_weight = this->App->config->get("random_no_ratings_weight_minus").toDouble();
         settings.no_tags_weight = this->App->config->get("random_no_tags_weight_minus").toDouble();
@@ -3708,8 +3813,9 @@ QString MainWindow::getRandomVideoPath(QString seed, WeightedBiasSettings weight
         }
         if (not weighted_settings.weighted_random_enabled) {
             weighted_settings.bias_general = 0;
+            weighted_settings.bias_staleness = 0;
         }
-        return utils::weightedRandomChoice(videos, generator, weighted_settings.bias_views, weighted_settings.bias_rating, weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.no_views_weight, weighted_settings.no_rating_weight, weighted_settings.no_tags_weight);
+        return utils::weightedRandomChoice(videos, generator, weighted_settings.bias_views, weighted_settings.bias_rating, weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness, weighted_settings.no_views_weight, weighted_settings.no_rating_weight, weighted_settings.no_tags_weight);
     }
     return "";
 }
@@ -6785,9 +6891,10 @@ void MainWindow::updateVideoListRandomProbabilities() {
                         WeightedBiasSettings bias_settings = this->getWeightedBiasSettings();
                         if (!bias_settings.weighted_random_enabled) {
                             bias_settings.bias_general = 0;
+                            bias_settings.bias_staleness = 0;
                         }
                         probabilities = utils::calculateProbabilities(author_weighted_data, bias_settings.bias_views, bias_settings.bias_rating,
-                            bias_settings.bias_tags, bias_settings.bias_bpm, bias_settings.bias_general,
+                            bias_settings.bias_tags, bias_settings.bias_bpm, bias_settings.bias_general, bias_settings.bias_staleness,
                             bias_settings.no_views_weight, bias_settings.no_rating_weight,
                             bias_settings.no_tags_weight);
                     }
@@ -6801,9 +6908,10 @@ void MainWindow::updateVideoListRandomProbabilities() {
                 WeightedBiasSettings bias_settings = this->getWeightedBiasSettings();
                 if (!bias_settings.weighted_random_enabled) {
                     bias_settings.bias_general = 0;
+                    bias_settings.bias_staleness = 0;
                 }
                 probabilities = utils::calculateProbabilities(items, bias_settings.bias_views, bias_settings.bias_rating,
-                    bias_settings.bias_tags, bias_settings.bias_bpm, bias_settings.bias_general,
+                    bias_settings.bias_tags, bias_settings.bias_bpm, bias_settings.bias_general, bias_settings.bias_staleness,
                     bias_settings.no_views_weight, bias_settings.no_rating_weight,
                     bias_settings.no_tags_weight);
             }
@@ -6924,12 +7032,17 @@ QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, 
         // Aggregate stats in single pass
         double total_views = 0, total_rating = 0, total_tags = 0, total_bpm = 0;
         const int count = data.videos.size();
+        qint64 authorLastWatched = -1, authorLastSkipped = -1;
 
         for (const VideoWeightedData& v : data.videos) {
             total_views += v.views;
             total_rating += v.rating;
             total_tags += v.tagsWeight;
             total_bpm += v.bpm;
+            if (v.lastWatched >= 0 && (authorLastWatched < 0 || v.lastWatched > authorLastWatched))
+                authorLastWatched = v.lastWatched;
+            if (v.lastSkipped >= 0 && (authorLastSkipped < 0 || v.lastSkipped > authorLastSkipped))
+                authorLastSkipped = v.lastSkipped;
         }
 
         // Build result with cached pathIdx
@@ -6942,6 +7055,8 @@ QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, 
         author_data.rating = count ? total_rating / count : 0.0;
         author_data.tagsWeight = count ? total_tags / count : 0.0;
         author_data.bpm = count ? total_bpm / count : 0.0;
+        author_data.lastWatched = authorLastWatched;
+        author_data.lastSkipped = authorLastSkipped;
 
         author_weighted_data.append(author_data);
     }

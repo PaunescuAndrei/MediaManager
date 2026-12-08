@@ -20,7 +20,8 @@ namespace {
 		return utils::weightedRandomChoice(pool, generator,
 			weightedSettings.bias_views, weightedSettings.bias_rating,
 			weightedSettings.bias_tags, weightedSettings.bias_bpm,
-			weightedSettings.bias_general, weightedSettings.no_views_weight,
+			weightedSettings.bias_general, weightedSettings.bias_staleness,
+			weightedSettings.no_views_weight,
 			weightedSettings.no_rating_weight, weightedSettings.no_tags_weight);
 	}
 
@@ -148,8 +149,10 @@ QString MascotMediaSource::nextVideoPath(const QString& watched)
 	if (this->weightedChoice) {
 		if (this->App && this->App->mainWindow && this->App->config)
 			weightedSettings = this->App->mainWindow->getWeightedBiasSettings();
-		if (!weightedSettings.weighted_random_enabled)
+		if (!weightedSettings.weighted_random_enabled) {
 			weightedSettings.bias_general = 0;
+			weightedSettings.bias_staleness = 0;
+		}
 	}
 
 	// No exclusion: a pick may land on the file the main player has, which is the user's explicit call.

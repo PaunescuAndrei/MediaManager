@@ -68,6 +68,10 @@ public:
     int upsertWatchHistory(int& ioRowId, int video_id, const QString& category, const QString& video_path,
         double watched_start, double watched_end, double watched_time,
         int session_id, bool completed = false);
+    // Staleness-bias skip tracking: marks the given videos as skipped/not picked now by
+    // writing videodetails.last_skipped with CURRENT_TIMESTAMP, exactly like last_watched.
+    // One batched UPDATE per call.
+    void recordChoiceSkipped(const QList<int>& videoIds);
     double getTotalWatchedTime();
     double getTotalWatchedTimeToday();
     double getTotalSessionTime();

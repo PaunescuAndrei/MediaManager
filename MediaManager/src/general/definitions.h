@@ -3,6 +3,7 @@
 #include <QStringList>
 #include <QMetaType>
 #include <QDate>
+#include <QDateTime>
 #include <QList>
 #include <QTreeWidgetItem>
 
@@ -21,6 +22,8 @@ struct VideoWeightedData {
 	double rating;
 	double tagsWeight;
 	double bpm;
+	qint64 lastWatched = -1;   // Unix seconds, -1 = never watched
+	qint64 lastSkipped = -1;   // Unix seconds, -1 = never skipped / not picked
 };
 
 struct NextVideoChoice {
@@ -204,6 +207,7 @@ struct WeightedBiasSettings {
 	double bias_rating = 0;
 	double bias_tags = 0;
 	double bias_bpm = 0;
+	double bias_staleness = 0;
 	double no_views_weight = 0;
 	double no_rating_weight = 0;
 	double no_tags_weight = 0;

@@ -673,6 +673,33 @@ void sqliteDB::incrementVideoViews(int video_id, int value, bool update_last_wat
     }
 }
 
+// No explicit transaction here: the skipped-current-video call site runs inside NextVideo's
+// open transaction, where a nested db.transaction() would fail; the dialog-session call sites
+// run outside any transaction. One statement per batch is atomic on its own.
+// last_skipped stores CURRENT_TIMESTAMP (UTC) exactly like last_watched; the pool query renders
+// it with 'localtime' like every other timestamp column.
+void sqliteDB::recordChoiceSkipped(const QList<int>& videoIds) {
+    if (videoIds.isEmpty()) return;
+    QSqlQuery query = QSqlQuery(this->db);
+    QString placeholders;
+    for (int i = 0; i < videoIds.size(); ++i) {
+        if (i > 0) placeholders += QStringLiteral(", ");
+        placeholders += '?';
+    }
+    query.prepare(QStringLiteral("UPDATE videodetails SET last_skipped = CURRENT_TIMESTAMP WHERE id IN (%1)").arg(placeholders));
+    // addBindValue advances the bind counter; bindValue(int) does not, so mixing the two
+    // mis-binds the statement — the first id would overwrite the placeholder bound before it.
+    for (int videoId : videoIds) {
+        query.addBindValue(videoId);
+    }
+    if (!query.exec()) {
+        if (qMainApp) {
+            qMainApp->logger->log(QStringLiteral("Database Error at recordChoiceSkipped (%1 ids): %2")
+                .arg(videoIds.size()).arg(query.lastError().text()), "Database", query.lastError().text());
+        }
+    }
+}
+
 void sqliteDB::insertVideo(QString path, QString category, QString name, QString author, QString type) {
     QSqlQuery query = QSqlQuery(this->db);
     query.prepare(QStringLiteral("INSERT OR IGNORE INTO videodetails(path, category, type, author, name) VALUES(?, ?, ?, ?, ?)"));
@@ -731,9 +758,24 @@ std::tuple<int, QString, QString, QString, QString> sqliteDB::getCurrentVideo(QS
         return fallback;
 }
 
+// Returns Unix seconds, or -1 for NULL/unparseable ("never"). Both timestamp columns are
+// rendered with 'localtime' and parsed back as local time, so the epoch value is the same
+// calendar instant the writer stored as UTC CURRENT_TIMESTAMP.
+static qint64 parseEpochSecondsColumn(const QVariant& value) {
+    const QString text = value.toString().trimmed();
+    if (text.isEmpty()) return -1;
+    QDateTime parsed = QDateTime::fromString(text, QStringLiteral("yyyy-MM-dd hh:mm:ss"));
+    if (!parsed.isValid())
+        parsed = QDateTime::fromString(text, Qt::ISODate);
+    return parsed.isValid() ? parsed.toSecsSinceEpoch() : -1;
+}
+
 QList<VideoWeightedData> sqliteDB::getVideos(QString category, QJsonObject settings) {
     QSqlQuery query = QSqlQuery(this->db);
-    QString main_query_string = "SELECT v.id, v.path,SUM(t.weight) AS tags, v.views, v.rating, v.bpm FROM videodetails v";
+    QString main_query_string = "SELECT v.id, v.path,SUM(t.weight) AS tags, v.views, v.rating, v.bpm,"
+        " datetime(v.last_watched, 'localtime') AS last_watched,"
+        " datetime(v.last_skipped, 'localtime') AS last_skipped"
+        " FROM videodetails v";
     QString join_query_string = " LEFT JOIN tags_relations tr ON v.id = tr.video_id "
         "LEFT JOIN tags t ON tr.tag_id = t.id";
     QString category_query_string = " WHERE v.category == :cat_bound_value";
@@ -839,6 +881,8 @@ QList<VideoWeightedData> sqliteDB::getVideos(QString category, QJsonObject setti
         video.rating = query.value(4).toDouble();
         video.tagsWeight = query.value(2).toDouble();
         video.bpm = query.value(5).toDouble();
+        video.lastWatched = parseEpochSecondsColumn(query.value(6));
+        video.lastSkipped = parseEpochSecondsColumn(query.value(7));
         videolist.append(video);
     }
     return videolist;
@@ -2812,6 +2856,7 @@ void sqliteDB::createTables() {
         "\"rating\"	REAL DEFAULT 0,"
         "\"date_created\"	DATE DEFAULT CURRENT_TIMESTAMP,"
         "\"last_watched\"	DATE,"
+        "\"last_skipped\"	TEXT,"
         "UNIQUE(\"path\", \"category\"),"
         "PRIMARY KEY(\"id\" AUTOINCREMENT));";
 
@@ -2958,6 +3003,41 @@ void sqliteDB::createTables() {
             // Without the column every streak debt query fails, so this cannot stay silent.
             if (!repaired && qMainApp) {
                 qMainApp->showErrorMessage(QStringLiteral("Could not add streak_saves.debt_target; streak debts may not load."));
+            }
+        }
+    }
+    // last_skipped arrived with the staleness bias; older databases get the column added.
+    {
+        QSqlQuery columns(this->db);
+        bool hasLastSkipped = false;
+        if (columns.exec(QStringLiteral("PRAGMA table_info(videodetails)"))) {
+            while (columns.next()) {
+                if (columns.value(1).toString() == QStringLiteral("last_skipped")) {
+                    hasLastSkipped = true;
+                    break;
+                }
+            }
+        }
+        if (!hasLastSkipped) {
+            if (!query.exec(QStringLiteral("ALTER TABLE videodetails ADD COLUMN \"last_skipped\" TEXT"))) {
+                if (qMainApp) {
+                    qMainApp->logger->log(QStringLiteral("Database Error adding videodetails.last_skipped: %1")
+                        .arg(query.lastError().text()), "Database", query.lastError().text());
+                }
+            }
+            bool repaired = false;
+            QSqlQuery recheck(this->db);
+            if (recheck.exec(QStringLiteral("PRAGMA table_info(videodetails)"))) {
+                while (recheck.next()) {
+                    if (recheck.value(1).toString() == QStringLiteral("last_skipped")) {
+                        repaired = true;
+                        break;
+                    }
+                }
+            }
+            // Without the column every staleness pool query fails, so this cannot stay silent.
+            if (!repaired && qMainApp) {
+                qMainApp->showErrorMessage(QStringLiteral("Could not add videodetails.last_skipped; random selection may not load."));
             }
         }
     }

@@ -1350,7 +1350,7 @@ long double utils::normalize(long double x, long double maxVal)
 	return (maxVal > 0) ? x / maxVal : 0.0;
 }
 
-QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, long double maxViews, long double maxRating, long double maxTagsWeight, long double maxBpm, long double no_views_weight, long double no_rating_weight, long double no_tags_weight)
+QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double maxViews, long double maxRating, long double maxTagsWeight, long double maxBpm, long double no_views_weight, long double no_rating_weight, long double no_tags_weight)
 {
 	const int size = items.size();
 	QList<long double> weights;
@@ -1367,6 +1367,20 @@ QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items
 	const long double ratingFallback = biasRating * no_rating_weight;
 	const long double tagsFallback = biasTags * no_tags_weight;
 
+	// Pool-relative staleness inputs: min/max of the valid watch/skip timestamps, a
+	// pre-pass like the maxViews-style passes above. -1 marks "never".
+	qint64 minWatch = -1, maxWatch = -1, minSkip = -1, maxSkip = -1;
+	for (const VideoWeightedData& item : items) {
+		if (item.lastWatched >= 0) {
+			if (minWatch < 0 || item.lastWatched < minWatch) minWatch = item.lastWatched;
+			if (maxWatch < 0 || item.lastWatched > maxWatch) maxWatch = item.lastWatched;
+		}
+		if (item.lastSkipped >= 0) {
+			if (minSkip < 0 || item.lastSkipped < minSkip) minSkip = item.lastSkipped;
+			if (maxSkip < 0 || item.lastSkipped > maxSkip) maxSkip = item.lastSkipped;
+		}
+	}
+
 	for (const VideoWeightedData& item : items) {
 		long double weight = 0.0L;
 
@@ -1376,6 +1390,23 @@ QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items
 		weight += (item.tagsWeight == 0) ? tagsFallback : (item.tagsWeight * scaledBiasTags);
 		if (item.bpm > 0)
 			weight += (item.bpm * scaledBiasBpm);
+
+		// Staleness mixes like the other components: pool-normalized into [0, 1], then
+		// scaled by the bias directly — the pool max is 1, so biasStaleness plays the
+		// role bias / maxViews plays elsewhere. Equal min/max (single-item or all-equal
+		// pool) leaves the component at 0, so there is no division by zero.
+		long double watchStaleness = 0.0L;
+		if (item.lastWatched < 0) {
+			watchStaleness = 1.0L; // never watched counts as maximally old
+		}
+		else if (maxWatch > minWatch) {
+			watchStaleness = static_cast<long double>(maxWatch - item.lastWatched) / static_cast<long double>(maxWatch - minWatch);
+		}
+		long double skipPenalty = 0.0L;
+		if (item.lastSkipped >= 0 && maxSkip > minSkip) {
+			skipPenalty = static_cast<long double>(item.lastSkipped - minSkip) / static_cast<long double>(maxSkip - minSkip);
+		}
+		weight += (watchStaleness * (1.0L - skipPenalty)) * biasStaleness;
 
 		// Apply general bias
 		// biasGeneral Value:
@@ -1391,11 +1422,11 @@ QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items
 	return weights;
 }
 
-QString utils::weightedRandomChoice(const QList<VideoWeightedData>& items, QRandomGenerator& generator, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, long double no_views_weight, long double no_rating_weight, long double no_tags_weight) {
+QString utils::weightedRandomChoice(const QList<VideoWeightedData>& items, QRandomGenerator& generator, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double no_views_weight, long double no_rating_weight, long double no_tags_weight) {
 	if (items.empty()) return "";
 
 	// Fast path for uniform random (no bias)
-	if (biasGeneral == 0) {
+	if (biasGeneral == 0 && biasStaleness == 0) {
 		return items[generator.bounded(items.size())].path;
 	}
 
@@ -1411,7 +1442,7 @@ QString utils::weightedRandomChoice(const QList<VideoWeightedData>& items, QRand
 	}
 
 	// Calculate weights
-	QList<long double> weights = utils::calculateWeights(items, biasViews, biasRating, biasTags, biasBpm, biasGeneral,
+	QList<long double> weights = utils::calculateWeights(items, biasViews, biasRating, biasTags, biasBpm, biasGeneral, biasStaleness,
 		maxViews, maxRating, maxTagWeight, maxBpm,
 		no_views_weight, no_rating_weight, no_tags_weight);
 
@@ -1440,7 +1471,7 @@ QString utils::weightedRandomChoice(const QList<VideoWeightedData>& items, QRand
 	return items[index].path;
 }
 
-QMap<int, long double> utils::calculateProbabilities(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, long double no_views_weight, long double no_rating_weight, long double no_tags_weight) {
+QMap<int, long double> utils::calculateProbabilities(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double no_views_weight, long double no_rating_weight, long double no_tags_weight) {
 	QMap<int, long double> probabilities;
 	if (items.empty()) {
 		return probabilities;
@@ -1454,7 +1485,7 @@ QMap<int, long double> utils::calculateProbabilities(const QList<VideoWeightedDa
 		maxBpm = std::max(maxBpm, (long double)item.bpm);
 	}
 
-	QList<long double> weights = utils::calculateWeights(items, biasViews, biasRating, biasTags, biasBpm, biasGeneral, maxViews, maxRating, maxTagsWeight, maxBpm, no_views_weight, no_rating_weight, no_tags_weight);
+	QList<long double> weights = utils::calculateWeights(items, biasViews, biasRating, biasTags, biasBpm, biasGeneral, biasStaleness, maxViews, maxRating, maxTagsWeight, maxBpm, no_views_weight, no_rating_weight, no_tags_weight);
 	long double totalWeight = std::accumulate(weights.begin(), weights.end(), 0.0L);
 
 	if (totalWeight == 0) {

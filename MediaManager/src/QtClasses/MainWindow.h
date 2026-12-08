@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <QMainWindow>
 #include "ui_MainWindow.h"
 #include <QPoint>
@@ -26,6 +26,7 @@
 #include <QThreadPool>
 #include <QPersistentModelIndex>
 #include <QHash>
+#include <QSet>
 #include "VideoData.h"
 #include "definitions.h"
 #include "streakDecision.h"
@@ -105,6 +106,15 @@ public:
     QList<QString> previewHistoryOrder;
     mutable QMutex saltSeedMutex;
     QString saltSeedParts;
+
+    // The cards currently on screen in NextChoiceDialog, so the ones a refresh replaces can be
+    // recorded as not picked without changing the dialog. One dialog session at a time (exec() is
+    // synchronous), cleared by finishChoiceDisplaySession().
+    struct ChoiceDisplaySession {
+        bool active = false;
+        QList<int> displayedIds;
+    };
+    ChoiceDisplaySession choiceDisplaySession;
 
     MainWindow(QWidget* parent = nullptr, MainApp* App = nullptr);
     //void resizeEvent(QResizeEvent* event) override;
@@ -306,6 +316,9 @@ public:
     int getNextChoiceRollCounter() const;
     void setNextChoiceRollCounter(int value);
     bool appendOnRefreshEnabled() const;
+    void beginChoiceDisplaySession();
+    void noteChoiceCardsDisplayed(const QList<NextVideoChoice>& candidates);
+    void finishChoiceDisplaySession(bool accepted, int pickedId);
     bool setNextVideo(const QPersistentModelIndex& current_source_index);
     int nextSequentialRow(const QPersistentModelIndex& current_source_index) const;
     bool seriesRandomVideo(const QPersistentModelIndex& current_source_index);

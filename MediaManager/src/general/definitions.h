@@ -24,8 +24,8 @@ struct VideoWeightedData {
 	double bpm;
 	qint64 lastWatched = -1;   // Unix seconds; date_created when never watched, -1 = neither
 	qint64 lastSkipped = -1;   // Unix seconds, -1 = never skipped / not picked
-	// Final staleness score in [0,1] when the caller already aggregated it (author
-	// pseudo-items average their videos); -1 means "score it from the timestamps".
+	// Staleness score in [0,1] when the caller already aggregated it (author pseudo-items
+	// average their videos and leave the timestamps above at -1); -1 scores from the timestamps.
 	double stalenessScore = -1.0;
 };
 

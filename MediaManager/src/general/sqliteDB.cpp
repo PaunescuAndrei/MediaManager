@@ -676,8 +676,8 @@ void sqliteDB::incrementVideoViews(int video_id, int value, bool update_last_wat
 // No explicit transaction here: the skipped-current-video call site runs inside NextVideo's
 // open transaction, where a nested db.transaction() would fail; the dialog-session call sites
 // run outside any transaction. One statement per batch is atomic on its own.
-// last_skipped stores CURRENT_TIMESTAMP (UTC) exactly like last_watched; the pool query renders
-// it with 'localtime' like every other timestamp column.
+// last_skipped stores CURRENT_TIMESTAMP (UTC) exactly like last_watched; the pool query reads
+// both back as UTC epoch seconds with strftime('%s', ...).
 void sqliteDB::recordChoiceSkipped(const QList<int>& videoIds) {
     if (videoIds.isEmpty()) return;
     QSqlQuery query = QSqlQuery(this->db);

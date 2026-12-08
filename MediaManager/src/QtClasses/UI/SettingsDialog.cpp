@@ -127,7 +127,9 @@ void SettingsDialog::bindSliderToSpinBox(QSlider* slider, QDoubleSpinBox* spinbo
     });
     connect(spinbox, &QDoubleSpinBox::valueChanged, this, [slider](double value) {
         slider->blockSignals(true);
-        slider->setValue(static_cast<int>(value * 100));
+        // qRound, not a cast: 0.57 * 100 is 56.999..., which would drop the slider a notch
+        // below the value it is meant to mirror.
+        slider->setValue(qRound(value * 100));
         slider->blockSignals(false);
     });
 }

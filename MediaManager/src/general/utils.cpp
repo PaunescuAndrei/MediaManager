@@ -1364,6 +1364,9 @@ long double utils::stalenessScore(qint64 lastWatched, qint64 lastSkipped,
 	} else if (maxWatch > minWatch) {
 		watchStaleness = static_cast<long double>(maxWatch - lastWatched) / static_cast<long double>(maxWatch - minWatch);
 	}
+	// Clamped so the documented [0,1] contract holds even if a caller passes a range that does
+	// not contain the timestamp; an author's mean of these must stay inside [0,1] too.
+	watchStaleness = std::clamp(watchStaleness, 0.0L, 1.0L);
 	long double skipPenalty = 0.0L;
 	if (lastSkipped >= 0 && maxSkip > minSkip) {
 		skipPenalty = static_cast<long double>(lastSkipped - minSkip) / static_cast<long double>(maxSkip - minSkip);

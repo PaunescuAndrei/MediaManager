@@ -211,7 +211,7 @@ struct WeightedBiasSettings {
 	double bias_tags = 0;
 	double bias_bpm = 0;
 	double bias_staleness = 0;
-	double staleness_skip_weight = 1.0; // 0 = ignore skips, 1 = full skip penalty
+	double staleness_skip_weight = 1.0; // 0 = ignore skips; a skip cancels up to this share of the bonus, scaled by the staleness bias
 	double no_views_weight = 0;
 	double no_rating_weight = 0;
 	double no_tags_weight = 0;

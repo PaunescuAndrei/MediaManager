@@ -2266,7 +2266,7 @@ QList<NextVideoChoice> MainWindow::buildSeriesRandomCandidates(const QPersistent
         weighted_settings.bias_staleness = 0;
     }
 
-    QList<VideoWeightedData> author_weighted_data = this->calculateAuthorWeights(author_map, weighted_settings.staleness_skip_weight);
+    QList<VideoWeightedData> author_weighted_data = this->calculateAuthorWeights(author_map, weighted_settings.bias_staleness, weighted_settings.staleness_skip_weight);
 
     if (author_weighted_data.isEmpty()) {
         return choices;
@@ -6898,7 +6898,7 @@ void MainWindow::updateVideoListRandomProbabilities() {
                         bias_settings.bias_general = 0;
                         bias_settings.bias_staleness = 0;
                     }
-                    QList<VideoWeightedData> author_weighted_data = this->calculateAuthorWeights(author_map, bias_settings.staleness_skip_weight);
+                    QList<VideoWeightedData> author_weighted_data = this->calculateAuthorWeights(author_map, bias_settings.bias_staleness, bias_settings.staleness_skip_weight);
                     if (!author_weighted_data.isEmpty()) {
                         probabilities = utils::calculateProbabilities(author_weighted_data, bias_settings.bias_views, bias_settings.bias_rating,
                             bias_settings.bias_tags, bias_settings.bias_bpm, bias_settings.bias_general, bias_settings.bias_staleness,
@@ -7019,7 +7019,7 @@ QMap<QString, MainWindow::AuthorVideoModelData> MainWindow::buildAuthorVideoMap(
     return author_map;
 }
 
-QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, AuthorVideoModelData>& author_map, double stalenessSkipWeight) const {
+QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, AuthorVideoModelData>& author_map, double biasStaleness, double stalenessSkipWeight) const {
     QList<VideoWeightedData> author_weighted_data;
     if (!this->videosModel) return author_weighted_data;
 
@@ -7066,7 +7066,7 @@ QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, 
             total_bpm += v.bpm;
             total_staleness += utils::stalenessScore(v.lastWatched, v.lastSkipped,
                                                     minWatch, maxWatch, minSkip, maxSkip,
-                                                    stalenessSkipWeight);
+                                                    stalenessSkipWeight, biasStaleness);
         }
 
         // Build result with cached pathIdx

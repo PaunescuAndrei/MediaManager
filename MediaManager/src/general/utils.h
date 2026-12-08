@@ -109,9 +109,14 @@ namespace utils {
 	QColor get_vibrant_color_exponential(const QColor& color, float saturation_strength = 0.1, float lightning_strength = 0.1);
 	color_area& get_weighted_random_color(QList<color_area>& colors);
 	inline long double normalize(long double x, long double maxVal);
-	QList<long double> calculateWeights(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double maxViews, long double maxRating, long double maxTagsWeight, long double maxBpm, long double no_views_weight = 0, long double no_rating_weight = 0, long double no_tags_weight = 0);
-	QString weightedRandomChoice(const QList<VideoWeightedData>& items, QRandomGenerator& generator, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double no_views_weight = 0, long double no_rating_weight = 0, long double no_tags_weight = 0);
-	QMap<int, long double> calculateProbabilities(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double no_views_weight, long double no_rating_weight, long double no_tags_weight);
+	// Staleness score in [0,1]: 1 = oldest in the pool (or no date at all), reduced by a
+	// recent skip. Every caller shares this one formula so video and author scoring agree.
+	long double stalenessScore(qint64 lastWatched, qint64 lastSkipped,
+	                           qint64 minWatch, qint64 maxWatch,
+	                           qint64 minSkip, qint64 maxSkip, long double skipWeight);
+	QList<long double> calculateWeights(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double maxViews, long double maxRating, long double maxTagsWeight, long double maxBpm, long double no_views_weight = 0, long double no_rating_weight = 0, long double no_tags_weight = 0, double stalenessSkipWeight = 1.0);
+	QString weightedRandomChoice(const QList<VideoWeightedData>& items, QRandomGenerator& generator, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double no_views_weight = 0, long double no_rating_weight = 0, long double no_tags_weight = 0, double stalenessSkipWeight = 1.0);
+	QMap<int, long double> calculateProbabilities(const QList<VideoWeightedData>& items, double biasViews, double biasRating, double biasTags, double biasBpm, double biasGeneral, double biasStaleness, long double no_views_weight, long double no_rating_weight, long double no_tags_weight, double stalenessSkipWeight = 1.0);
 	void computeRarities(QList<NextVideoChoice>& candidates,
 	                     const QMap<int, long double>& poolProbabilities,
 	                     int ssrPct, int srPct, int rPct);

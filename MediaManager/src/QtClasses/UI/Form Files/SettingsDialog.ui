@@ -1743,6 +1743,25 @@
                 <property name="singleStep"><double>0.010000000000000</double></property>
                </widget>
               </item>
+              <item row="6" column="0">
+               <widget class="QLabel" name="label_stalenessSkipMinus"><property name="text"><string>Skip penalty</string></property></widget>
+              </item>
+              <item row="6" column="1">
+               <widget class="QSlider" name="stalenessSkipMinusSlider">
+                <property name="maximum"><number>100</number></property>
+                <property name="singleStep"><number>1</number></property>
+                <property name="pageStep"><number>10</number></property>
+                <property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property>
+               </widget>
+              </item>
+              <item row="6" column="2">
+               <widget class="QDoubleSpinBox" name="stalenessSkipMinusSpinBox">
+                <property name="focusPolicy"><enum>Qt::FocusPolicy::StrongFocus</enum></property>
+                <property name="maximum"><double>1.000000000000000</double></property>
+                <property name="toolTip"><string>How much a recent skip cancels the staleness bonus. 1.0 = a full skip can cancel the whole bonus, 0.0 = skips are ignored; the penalty never goes below the other weights</string></property>
+                <property name="singleStep"><double>0.010000000000000</double></property>
+               </widget>
+              </item>
              </layout>
             </item>
             <item>
@@ -1923,6 +1942,25 @@
                <widget class="QDoubleSpinBox" name="stalenessBiasPlusSpinBox">
                 <property name="focusPolicy"><enum>Qt::FocusPolicy::StrongFocus</enum></property>
                 <property name="toolTip"><string>Higher values give items that were not watched for a long time, and were not recently skipped or not picked, more influence in random selection</string></property>
+                <property name="singleStep"><double>0.010000000000000</double></property>
+               </widget>
+              </item>
+              <item row="6" column="0">
+               <widget class="QLabel" name="label_stalenessSkipPlus"><property name="text"><string>Skip penalty</string></property></widget>
+              </item>
+              <item row="6" column="1">
+               <widget class="QSlider" name="stalenessSkipPlusSlider">
+                <property name="maximum"><number>100</number></property>
+                <property name="singleStep"><number>1</number></property>
+                <property name="pageStep"><number>10</number></property>
+                <property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property>
+               </widget>
+              </item>
+              <item row="6" column="2">
+               <widget class="QDoubleSpinBox" name="stalenessSkipPlusSpinBox">
+                <property name="focusPolicy"><enum>Qt::FocusPolicy::StrongFocus</enum></property>
+                <property name="maximum"><double>1.000000000000000</double></property>
+                <property name="toolTip"><string>How much a recent skip cancels the staleness bonus. 1.0 = a full skip can cancel the whole bonus, 0.0 = skips are ignored; the penalty never goes below the other weights</string></property>
                 <property name="singleStep"><double>0.010000000000000</double></property>
                </widget>
               </item>

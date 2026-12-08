@@ -24,6 +24,9 @@ struct VideoWeightedData {
 	double bpm;
 	qint64 lastWatched = -1;   // Unix seconds; date_created when never watched, -1 = neither
 	qint64 lastSkipped = -1;   // Unix seconds, -1 = never skipped / not picked
+	// Final staleness score in [0,1] when the caller already aggregated it (author
+	// pseudo-items average their videos); -1 means "score it from the timestamps".
+	double stalenessScore = -1.0;
 };
 
 struct NextVideoChoice {
@@ -208,6 +211,7 @@ struct WeightedBiasSettings {
 	double bias_tags = 0;
 	double bias_bpm = 0;
 	double bias_staleness = 0;
+	double staleness_skip_weight = 1.0; // 0 = ignore skips, 1 = full skip penalty
 	double no_views_weight = 0;
 	double no_rating_weight = 0;
 	double no_tags_weight = 0;

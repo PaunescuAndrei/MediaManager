@@ -2155,7 +2155,7 @@ QList<NextVideoChoice> MainWindow::buildRandomCandidates(const NextVideoSettings
     probabilities = utils::calculateProbabilities(pool, weighted_settings.bias_views, weighted_settings.bias_rating,
         weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness,
         weighted_settings.no_views_weight, weighted_settings.no_rating_weight,
-        weighted_settings.no_tags_weight);
+        weighted_settings.no_tags_weight, weighted_settings.staleness_skip_weight);
 
     QRandomGenerator generator;
     if (seed.isEmpty()) {
@@ -2170,7 +2170,8 @@ QList<NextVideoChoice> MainWindow::buildRandomCandidates(const NextVideoSettings
     for (int i = 0; i < picks && !remaining.isEmpty(); ++i) {
         const QString selected_path = utils::weightedRandomChoice(remaining, generator, weighted_settings.bias_views, weighted_settings.bias_rating,
             weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness,
-            weighted_settings.no_views_weight, weighted_settings.no_rating_weight, weighted_settings.no_tags_weight);
+            weighted_settings.no_views_weight, weighted_settings.no_rating_weight, weighted_settings.no_tags_weight,
+            weighted_settings.staleness_skip_weight);
         if (selected_path.isEmpty()) break;
 
         auto choice = this->buildChoiceFromPath(selected_path, reset_progress);
@@ -2258,21 +2259,23 @@ QList<NextVideoChoice> MainWindow::buildSeriesRandomCandidates(const QPersistent
     QList<VideoWeightedData> all_videos = this->App->db->getVideos(this->App->currentDB, json_settings);
     QString exclude_author = currentSourceIdx.isValid() ? current_author : "";
     QMap<QString, AuthorVideoModelData> author_map = this->buildAuthorVideoMap(exclude_author, all_videos);
-    QList<VideoWeightedData> author_weighted_data = this->calculateAuthorWeights(author_map);
-
-    if (author_weighted_data.isEmpty()) {
-        return choices;
-    }
 
     WeightedBiasSettings weighted_settings = this->getWeightedBiasSettings();
     if (!weighted_settings.weighted_random_enabled) {
         weighted_settings.bias_general = 0;
         weighted_settings.bias_staleness = 0;
     }
+
+    QList<VideoWeightedData> author_weighted_data = this->calculateAuthorWeights(author_map, weighted_settings.staleness_skip_weight);
+
+    if (author_weighted_data.isEmpty()) {
+        return choices;
+    }
+
     QMap<int, long double> probabilities = utils::calculateProbabilities(author_weighted_data, weighted_settings.bias_views, weighted_settings.bias_rating,
         weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness,
         weighted_settings.no_views_weight, weighted_settings.no_rating_weight,
-        weighted_settings.no_tags_weight);
+        weighted_settings.no_tags_weight, weighted_settings.staleness_skip_weight);
 
     QRandomGenerator generator;
     if (seed.isEmpty()) generator.seed(QRandomGenerator::global()->generate());
@@ -2285,7 +2288,7 @@ QList<NextVideoChoice> MainWindow::buildSeriesRandomCandidates(const QPersistent
             weighted_settings.bias_views, weighted_settings.bias_rating, weighted_settings.bias_tags, weighted_settings.bias_bpm,
             weighted_settings.bias_general, weighted_settings.bias_staleness,
             weighted_settings.no_views_weight, weighted_settings.no_rating_weight,
-            weighted_settings.no_tags_weight);
+            weighted_settings.no_tags_weight, weighted_settings.staleness_skip_weight);
 
         if (selected_path.isEmpty()) break;
 
@@ -2326,7 +2329,7 @@ void MainWindow::applyRarities(QList<NextVideoChoice>& choices,
         bias.bias_tags, bias.bias_bpm,
         bias.bias_general, bias.bias_staleness,
         bias.no_views_weight, bias.no_rating_weight,
-        bias.no_tags_weight);
+        bias.no_tags_weight, bias.staleness_skip_weight);
     utils::computeRarities(choices, fullProbabilities,
         this->App->config->get("rarity_ssr_pct").toInt(),
         this->App->config->get("rarity_sr_pct").toInt(),
@@ -3569,6 +3572,7 @@ void MainWindow::applySettings(SettingsDialog* dialog) {
     config->set("random_tags_bias_minus", QString::number(dialog->ui.tagsBiasMinusSpinBox->value()));
     config->set("random_bpm_bias_minus", QString::number(dialog->ui.bpmBiasMinusSpinBox->value()));
     config->set("random_staleness_bias_minus", QString::number(dialog->ui.stalenessBiasMinusSpinBox->value()));
+    config->set("random_staleness_skip_weight_minus", QString::number(dialog->ui.stalenessSkipMinusSpinBox->value()));
     config->set("random_no_views_weight_minus", QString::number(dialog->ui.noViewsMinusSpinBox->value()));
     config->set("random_no_ratings_weight_minus", QString::number(dialog->ui.noRatingMinusSpinBox->value()));
     config->set("random_no_tags_weight_minus", QString::number(dialog->ui.noTagsMinusSpinBox->value()));
@@ -3586,6 +3590,7 @@ void MainWindow::applySettings(SettingsDialog* dialog) {
     config->set("random_tags_bias_plus", QString::number(dialog->ui.tagsBiasPlusSpinBox->value()));
     config->set("random_bpm_bias_plus", QString::number(dialog->ui.bpmBiasPlusSpinBox->value()));
     config->set("random_staleness_bias_plus", QString::number(dialog->ui.stalenessBiasPlusSpinBox->value()));
+    config->set("random_staleness_skip_weight_plus", QString::number(dialog->ui.stalenessSkipPlusSpinBox->value()));
     config->set("random_no_views_weight_plus", QString::number(dialog->ui.noViewsPlusSpinBox->value()));
     config->set("random_no_ratings_weight_plus", QString::number(dialog->ui.noRatingPlusSpinBox->value()));
     config->set("random_no_tags_weight_plus", QString::number(dialog->ui.noTagsPlusSpinBox->value()));
@@ -3782,6 +3787,7 @@ WeightedBiasSettings MainWindow::getWeightedBiasSettings() const {
         settings.bias_tags = this->App->config->get("random_tags_bias_plus").toDouble();
         settings.bias_bpm = this->App->config->get("random_bpm_bias_plus").toDouble();
         settings.bias_staleness = this->App->config->get("random_staleness_bias_plus").toDouble();
+        settings.staleness_skip_weight = this->App->config->get("random_staleness_skip_weight_plus").toDouble();
         settings.no_views_weight = this->App->config->get("random_no_views_weight_plus").toDouble();
         settings.no_rating_weight = this->App->config->get("random_no_ratings_weight_plus").toDouble();
         settings.no_tags_weight = this->App->config->get("random_no_tags_weight_plus").toDouble();
@@ -3794,6 +3800,7 @@ WeightedBiasSettings MainWindow::getWeightedBiasSettings() const {
         settings.bias_tags = this->App->config->get("random_tags_bias_minus").toDouble();
         settings.bias_bpm = this->App->config->get("random_bpm_bias_minus").toDouble();
         settings.bias_staleness = this->App->config->get("random_staleness_bias_minus").toDouble();
+        settings.staleness_skip_weight = this->App->config->get("random_staleness_skip_weight_minus").toDouble();
         settings.no_views_weight = this->App->config->get("random_no_views_weight_minus").toDouble();
         settings.no_rating_weight = this->App->config->get("random_no_ratings_weight_minus").toDouble();
         settings.no_tags_weight = this->App->config->get("random_no_tags_weight_minus").toDouble();
@@ -3815,7 +3822,7 @@ QString MainWindow::getRandomVideoPath(QString seed, WeightedBiasSettings weight
             weighted_settings.bias_general = 0;
             weighted_settings.bias_staleness = 0;
         }
-        return utils::weightedRandomChoice(videos, generator, weighted_settings.bias_views, weighted_settings.bias_rating, weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness, weighted_settings.no_views_weight, weighted_settings.no_rating_weight, weighted_settings.no_tags_weight);
+        return utils::weightedRandomChoice(videos, generator, weighted_settings.bias_views, weighted_settings.bias_rating, weighted_settings.bias_tags, weighted_settings.bias_bpm, weighted_settings.bias_general, weighted_settings.bias_staleness, weighted_settings.no_views_weight, weighted_settings.no_rating_weight, weighted_settings.no_tags_weight, weighted_settings.staleness_skip_weight);
     }
     return "";
 }
@@ -6886,17 +6893,17 @@ void MainWindow::updateVideoListRandomProbabilities() {
                     QList<VideoWeightedData> items = this->App->db->getVideos(this->App->currentDB, random_settings);
                     QString exclude_author = currentSourceIdx.isValid() ? current_author : "";
                     QMap<QString, AuthorVideoModelData> author_map = this->buildAuthorVideoMap(exclude_author, items);
-                    QList<VideoWeightedData> author_weighted_data = this->calculateAuthorWeights(author_map);
+                    WeightedBiasSettings bias_settings = this->getWeightedBiasSettings();
+                    if (!bias_settings.weighted_random_enabled) {
+                        bias_settings.bias_general = 0;
+                        bias_settings.bias_staleness = 0;
+                    }
+                    QList<VideoWeightedData> author_weighted_data = this->calculateAuthorWeights(author_map, bias_settings.staleness_skip_weight);
                     if (!author_weighted_data.isEmpty()) {
-                        WeightedBiasSettings bias_settings = this->getWeightedBiasSettings();
-                        if (!bias_settings.weighted_random_enabled) {
-                            bias_settings.bias_general = 0;
-                            bias_settings.bias_staleness = 0;
-                        }
                         probabilities = utils::calculateProbabilities(author_weighted_data, bias_settings.bias_views, bias_settings.bias_rating,
                             bias_settings.bias_tags, bias_settings.bias_bpm, bias_settings.bias_general, bias_settings.bias_staleness,
                             bias_settings.no_views_weight, bias_settings.no_rating_weight,
-                            bias_settings.no_tags_weight);
+                            bias_settings.no_tags_weight, bias_settings.staleness_skip_weight);
                     }
                 }
             }
@@ -6913,7 +6920,7 @@ void MainWindow::updateVideoListRandomProbabilities() {
                 probabilities = utils::calculateProbabilities(items, bias_settings.bias_views, bias_settings.bias_rating,
                     bias_settings.bias_tags, bias_settings.bias_bpm, bias_settings.bias_general, bias_settings.bias_staleness,
                     bias_settings.no_views_weight, bias_settings.no_rating_weight,
-                    bias_settings.no_tags_weight);
+                    bias_settings.no_tags_weight, bias_settings.staleness_skip_weight);
             }
             break;
     }
@@ -7012,12 +7019,30 @@ QMap<QString, MainWindow::AuthorVideoModelData> MainWindow::buildAuthorVideoMap(
     return author_map;
 }
 
-QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, AuthorVideoModelData>& author_map) const {
+QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, AuthorVideoModelData>& author_map, double stalenessSkipWeight) const {
     QList<VideoWeightedData> author_weighted_data;
     if (!this->videosModel) return author_weighted_data;
 
     author_weighted_data.reserve(author_map.size());
     const int pathCol = ListColumns["PATH_COLUMN"];
+
+    // Each video is scored against the pool the authors were built from, then the author takes
+    // the mean of his videos' scores. Averaging the final score (skip penalty included) keeps
+    // him comparable with the other averaged stats; aggregating one date first would make one
+    // recent video or skip speak for the whole back catalogue.
+    qint64 minWatch = -1, maxWatch = -1, minSkip = -1, maxSkip = -1;
+    for (auto it = author_map.constBegin(); it != author_map.constEnd(); ++it) {
+        for (const VideoWeightedData& v : it.value().videos) {
+            if (v.lastWatched >= 0) {
+                if (minWatch < 0 || v.lastWatched < minWatch) minWatch = v.lastWatched;
+                if (maxWatch < 0 || v.lastWatched > maxWatch) maxWatch = v.lastWatched;
+            }
+            if (v.lastSkipped >= 0) {
+                if (minSkip < 0 || v.lastSkipped < minSkip) minSkip = v.lastSkipped;
+                if (maxSkip < 0 || v.lastSkipped > maxSkip) maxSkip = v.lastSkipped;
+            }
+        }
+    }
 
     for (auto it = author_map.constBegin(); it != author_map.constEnd(); ++it) {
         const AuthorVideoModelData& data = it.value();
@@ -7031,27 +7056,17 @@ QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, 
 
         // Aggregate stats in single pass
         double total_views = 0, total_rating = 0, total_tags = 0, total_bpm = 0;
+        long double total_staleness = 0.0L;
         const int count = data.videos.size();
-        // The watch reference is averaged like the other per-video scores, so an author is aged
-        // from his mean video instead of his most recent one: with the maximum, one recently
-        // added video pinned a whole back catalogue to the fresh end of the pool.
-        long double total_watch_ref = 0.0L;
-        int watch_ref_count = 0;
-        // Skips stay recency-based: a penalty diluted by older skips would let an author that
-        // was just skipped come straight back.
-        qint64 authorLastSkipped = -1;
 
         for (const VideoWeightedData& v : data.videos) {
             total_views += v.views;
             total_rating += v.rating;
             total_tags += v.tagsWeight;
             total_bpm += v.bpm;
-            if (v.lastWatched >= 0) {
-                total_watch_ref += static_cast<long double>(v.lastWatched);
-                ++watch_ref_count;
-            }
-            if (v.lastSkipped >= 0 && (authorLastSkipped < 0 || v.lastSkipped > authorLastSkipped))
-                authorLastSkipped = v.lastSkipped;
+            total_staleness += utils::stalenessScore(v.lastWatched, v.lastSkipped,
+                                                    minWatch, maxWatch, minSkip, maxSkip,
+                                                    stalenessSkipWeight);
         }
 
         // Build result with cached pathIdx
@@ -7064,10 +7079,7 @@ QList<VideoWeightedData> MainWindow::calculateAuthorWeights(const QMap<QString, 
         author_data.rating = count ? total_rating / count : 0.0;
         author_data.tagsWeight = count ? total_tags / count : 0.0;
         author_data.bpm = count ? total_bpm / count : 0.0;
-        author_data.lastWatched = watch_ref_count
-            ? static_cast<qint64>(total_watch_ref / watch_ref_count)
-            : -1;
-        author_data.lastSkipped = authorLastSkipped;
+        author_data.stalenessScore = count ? static_cast<double>(total_staleness / count) : 0.0;
 
         author_weighted_data.append(author_data);
     }

@@ -22,7 +22,8 @@ namespace {
 			weightedSettings.bias_tags, weightedSettings.bias_bpm,
 			weightedSettings.bias_general, weightedSettings.bias_staleness,
 			weightedSettings.no_views_weight,
-			weightedSettings.no_rating_weight, weightedSettings.no_tags_weight);
+			weightedSettings.no_rating_weight, weightedSettings.no_tags_weight,
+			weightedSettings.staleness_skip_weight);
 	}
 
 	constexpr int VIDEO_DRAW_ATTEMPTS = 8;

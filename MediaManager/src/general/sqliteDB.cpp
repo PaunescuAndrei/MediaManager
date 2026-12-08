@@ -758,30 +758,24 @@ std::tuple<int, QString, QString, QString, QString> sqliteDB::getCurrentVideo(QS
         return fallback;
 }
 
-// Returns Unix seconds, or -1 for NULL/unparseable ("never"). Both timestamp columns are
-// rendered with 'localtime' and parsed back as local time, so the epoch value is the same
-// calendar instant the writer stored as UTC CURRENT_TIMESTAMP.
-static qint64 parseEpochSecondsColumn(const QVariant& value) {
-    const QString text = value.toString().trimmed();
-    if (text.isEmpty()) return -1;
-    QDateTime parsed = QDateTime::fromString(text, QStringLiteral("yyyy-MM-dd hh:mm:ss"));
-    if (!parsed.isValid())
-        parsed = QDateTime::fromString(text, Qt::ISODate);
-    return parsed.isValid() ? parsed.toSecsSinceEpoch() : -1;
-}
-
-QList<VideoWeightedData> sqliteDB::getVideos(QString category, QJsonObject settings) {
+// Unix seconds come straight out of SQLite, -1 for NULL/unparseable ("never").
+// QDateTime::fromString costs ~48 us per call, which made this query take 50-70 ms for a
+// 1.1-1.4k-video pool; strftime returns the same epoch for the CURRENT_TIMESTAMP values
+// written above without a round trip through a 'localtime' string.
+QList<VideoWeightedData> sqliteDB::getVideos(QString category, QJsonObject settings, bool firstOnly) {
     QSqlQuery query = QSqlQuery(this->db);
     QString main_query_string = "SELECT v.id, v.path,SUM(t.weight) AS tags, v.views, v.rating, v.bpm,"
-        " datetime(v.last_watched, 'localtime') AS last_watched,"
-        " datetime(v.last_skipped, 'localtime') AS last_skipped"
+        " strftime('%s', v.last_watched) AS last_watched,"
+        " strftime('%s', v.last_skipped) AS last_skipped"
         " FROM videodetails v";
     QString join_query_string = " LEFT JOIN tags_relations tr ON v.id = tr.video_id "
         "LEFT JOIN tags t ON tr.tag_id = t.id";
     QString category_query_string = " WHERE v.category == :cat_bound_value";
     QString rating_query_string = QStringLiteral(" AND (v.rating %1 %2 %3)").arg(settings.value("rating_mode").toString(), settings.value("rating").toString(), utils::text_to_bool(settings.value("include_unrated").toString().toStdString()) ? "OR rating == 0" : "");
     QString views_query_string = QStringLiteral(" AND v.views %1 %2").arg(settings.value("views_mode").toString(), settings.value("views").toString());
-    QString end_query_string = " GROUP BY v.id; ";
+    // LIMIT 1 lets callers that only need "is the pool non-empty" stop after the first
+    // group: 0.03 ms instead of 1.5 ms.
+    QString end_query_string = firstOnly ? " GROUP BY v.id LIMIT 1; " : " GROUP BY v.id; ";
 
     QString authors_query_string;
     QJsonArray authors_values = settings.value("authors").toArray();
@@ -881,8 +875,10 @@ QList<VideoWeightedData> sqliteDB::getVideos(QString category, QJsonObject setti
         video.rating = query.value(4).toDouble();
         video.tagsWeight = query.value(2).toDouble();
         video.bpm = query.value(5).toDouble();
-        video.lastWatched = parseEpochSecondsColumn(query.value(6));
-        video.lastSkipped = parseEpochSecondsColumn(query.value(7));
+        const QVariant lastWatched = query.value(6);
+        const QVariant lastSkipped = query.value(7);
+        video.lastWatched = lastWatched.isNull() ? -1 : lastWatched.toLongLong();
+        video.lastSkipped = lastSkipped.isNull() ? -1 : lastSkipped.toLongLong();
         videolist.append(video);
     }
     return videolist;

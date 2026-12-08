@@ -1372,7 +1372,7 @@ QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items
 	const bool useStaleness = biasStaleness != 0.0;
 
 	// Pool-relative staleness inputs: min/max of the valid watch/skip timestamps, a
-	// pre-pass like the maxViews-style passes above. -1 marks "never".
+	// pre-pass like the maxViews-style passes above. -1 marks "no date at all".
 	qint64 minWatch = -1, maxWatch = -1, minSkip = -1, maxSkip = -1;
 	if (useStaleness) {
 		for (const VideoWeightedData& item : items) {
@@ -1404,7 +1404,7 @@ QList<long double> utils::calculateWeights(const QList<VideoWeightedData>& items
 			// pool) leaves the component at 0, so there is no division by zero.
 			long double watchStaleness = 0.0L;
 			if (item.lastWatched < 0) {
-				watchStaleness = 1.0L; // never watched counts as maximally old
+				watchStaleness = 1.0L; // no watch date and no added date at all
 			}
 			else if (maxWatch > minWatch) {
 				watchStaleness = static_cast<long double>(maxWatch - item.lastWatched) / static_cast<long double>(maxWatch - minWatch);

@@ -758,14 +758,15 @@ std::tuple<int, QString, QString, QString, QString> sqliteDB::getCurrentVideo(QS
         return fallback;
 }
 
-// Unix seconds come straight out of SQLite, -1 for NULL/unparseable ("never").
-// QDateTime::fromString costs ~48 us per call, which made this query take 50-70 ms for a
-// 1.1-1.4k-video pool; strftime returns the same epoch for the CURRENT_TIMESTAMP values
-// written above without a round trip through a 'localtime' string.
+// Unix seconds come straight out of SQLite, -1 for NULL/unparseable. last_watched falls back
+// to date_created, so a never-watched video is aged from when it was added instead of being
+// scored as maximally stale. QDateTime::fromString costs ~48 us per call, which made this
+// query take 50-70 ms for a 1.1-1.4k-video pool; strftime avoids that and the 'localtime'
+// round trip. COALESCE evaluates the fallback only for the rows that lack a watch date.
 QList<VideoWeightedData> sqliteDB::getVideos(QString category, QJsonObject settings, bool firstOnly) {
     QSqlQuery query = QSqlQuery(this->db);
     QString main_query_string = "SELECT v.id, v.path,SUM(t.weight) AS tags, v.views, v.rating, v.bpm,"
-        " strftime('%s', v.last_watched) AS last_watched,"
+        " COALESCE(strftime('%s', v.last_watched), strftime('%s', v.date_created)) AS last_watched,"
         " strftime('%s', v.last_skipped) AS last_skipped"
         " FROM videodetails v";
     QString join_query_string = " LEFT JOIN tags_relations tr ON v.id = tr.video_id "

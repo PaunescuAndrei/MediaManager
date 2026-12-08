@@ -22,7 +22,7 @@ struct VideoWeightedData {
 	double rating;
 	double tagsWeight;
 	double bpm;
-	qint64 lastWatched = -1;   // Unix seconds, -1 = never watched
+	qint64 lastWatched = -1;   // Unix seconds; date_created when never watched, -1 = neither
 	qint64 lastSkipped = -1;   // Unix seconds, -1 = never skipped / not picked
 };
 

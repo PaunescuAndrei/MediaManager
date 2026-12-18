@@ -5081,11 +5081,10 @@ StreakProjection MainWindow::projectStreakMisses(const StreakProjectionInputs& i
     for (int i = 1; i <= misses && !stopped; ++i) {
         const QDate day = startDate.addDays(i - 1);
         const bool openDebt = hasPending;
-        const int daysToCover = 1 + (openDebt ? 1 : 0);
-        const int slotsLeft = inputs.autoEnabled
-            ? (inputs.maxConsecutive <= 0 ? daysToCover : qMax(0, inputs.maxConsecutive - autoConsecutive))
-            : 0;
-        const bool gapCoverable = daysToCover <= stock + slotsLeft;
+        const StreakGapCoverage coverage = streakGapCoverage(
+            1, openDebt, inputs.autoEnabled, inputs.maxConsecutive, autoConsecutive,
+            inputs.consumeFirst, stock);
+        const bool gapCoverable = coverage.coverable;
 
         StreakDayDecisionInput input;
         input.baseMet = false;
@@ -5412,13 +5411,11 @@ void MainWindow::reconcileStreakSaves()
 
     // A gap is only worth spending resources on when every day in it can be covered.
     const bool openDebt = db->getPendingStreakDebt(watermark.addDays(1)).valid;
-    const int daysToCover = watermark.daysTo(yesterday) + (openDebt ? 1 : 0);
     const int freezeStockAtStart = (freezeEnabled && maxStock > 0) ? db->getStreakFreezeStock() : 0;
-    const int slotsLeft = autoEnabled
-        ? ((maxConsecutive <= 0) ? daysToCover : qMax(0, maxConsecutive - autoConsecutive))
-        : 0;
-    const int daysCoverable = freezeStockAtStart + slotsLeft;
-    const bool gapCoverable = daysToCover <= daysCoverable;
+    const StreakGapCoverage coverage = streakGapCoverage(
+        watermark.daysTo(yesterday), openDebt, autoEnabled, maxConsecutive, autoConsecutive,
+        freezeFirst, freezeStockAtStart);
+    const bool gapCoverable = coverage.coverable;
 
     int freezeStock = freezeStockAtStart;
     const bool freezeForDebtEligible = freezeFirst && freezeEnabled && maxStock > 0 && freezeStock > 0;
@@ -5674,7 +5671,8 @@ void MainWindow::reconcileStreakSaves()
             else if (!gapCoverable)
                 body += QStringLiteral("\nThe gap needed %1 day(s) of saves; only %2 were available "
                     "(%3 auto save slot(s), %4 freeze(s)).")
-                    .arg(daysToCover).arg(daysCoverable).arg(slotsLeft).arg(freezeStockAtStart);
+                    .arg(coverage.daysToCover).arg(coverage.daysCoverable)
+                    .arg(coverage.slotsLeft).arg(freezeStockAtStart);
             else if (chainMax > 0 && chainUsed >= chainMax)
                 body += QStringLiteral("\nAll %1 consecutive auto saves were used.").arg(chainMax);
             else

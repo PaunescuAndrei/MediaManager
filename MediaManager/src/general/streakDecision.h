@@ -48,6 +48,34 @@ struct StreakDayDecision {
     double required = 0.0;
 };
 
+struct StreakGapCoverage {
+    int daysToCover = 0;
+    int slotsLeft = 0;
+    int daysCoverable = 0;
+    bool coverable = false;
+};
+
+inline StreakGapCoverage streakGapCoverage(int gapDays, bool openDebt,
+    bool autoEnabled, int maxConsecutive, int autoConsecutive,
+    bool freezeFirst, int freezeStock)
+{
+    StreakGapCoverage coverage;
+    const bool chainSlotFree = autoEnabled
+        && (maxConsecutive <= 0 || autoConsecutive < maxConsecutive);
+    // A chain slot saves the current gap day and carries the pending debt; only a
+    // freeze-first debt consumes a separate resource before that day is saved.
+    const bool freezeTakesDebt = openDebt && freezeFirst && freezeStock > 0;
+    const bool chainCarriesDebt = openDebt && chainSlotFree && !freezeTakesDebt;
+    coverage.daysToCover = gapDays + (openDebt && !chainCarriesDebt ? 1 : 0);
+    coverage.slotsLeft = autoEnabled
+        ? (maxConsecutive <= 0 ? coverage.daysToCover
+                               : std::max(0, maxConsecutive - autoConsecutive))
+        : 0;
+    coverage.daysCoverable = freezeStock + coverage.slotsLeft;
+    coverage.coverable = coverage.daysToCover <= coverage.daysCoverable;
+    return coverage;
+}
+
 inline StreakDayDecision decideStreakDay(const StreakChainSettings& settings, const StreakDayDecisionInput& in)
 {
     auto slotFree = [&]() {

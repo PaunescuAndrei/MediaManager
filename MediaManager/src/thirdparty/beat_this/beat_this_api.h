@@ -15,7 +15,7 @@ struct BeatResult {
 
 class BeatThis {
 public:
-    explicit BeatThis(const std::string& onnx_model_path);
+    explicit BeatThis(const std::string& onnx_model_path, bool use_dbn = false);
     ~BeatThis();
 
     // Move semantics

@@ -25,5 +25,12 @@ docs/superpowers/
 CLAUDE.md
 /reasonix.toml
 
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
 # Claude Code local config and generated skills
 /.claude/

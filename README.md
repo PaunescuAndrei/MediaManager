@@ -88,10 +88,10 @@ Run the following command from the project root:
 python MediaManager/src/thirdparty/update_dependencies.py
 ```
 
-This will download and place the following into `MediaManager/src/`:
-- **ONNX Runtime (v1.24.3)**: Headers and DLLs.
-- **Beat This!**: Source code and API headers.
-- **beat_this.onnx**: The AI model file required for beat detection.
+This downloads pinned dependencies into `MediaManager/src/` and verifies the ONNX Runtime archive checksum:
+- **ONNX Runtime (v1.32.0)**: Headers and DLLs.
+- **Beat This!**: Source files and helper headers pinned to exact upstream commits.
+- **beat_this.onnx**: The AI model file required for beat detection, pinned to the same Beat This! commit.
 
 ## Build Instructions
 
@@ -122,4 +122,3 @@ This will download and place the following into `MediaManager/src/`:
 - **src/qml/**: QML used by the video preview popup and the mascot panels.
 - **src/thirdparty/**: External libraries (Beat This, ONNX Runtime, etc.).
 - **src/resources/**: Assets (Icons, Models, Defaults).
-

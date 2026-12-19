@@ -28,10 +28,7 @@ public:
      */
     std::vector<std::vector<float>> compute(const std::vector<float>& audio);
 
-    // Debugging accessors - remove in production
     const std::vector<std::vector<double>>& get_mel_filterbank() const { return mel_filterbank; }
-    const std::vector<std::vector<double>>& get_last_power_spectrum() const { return last_power_spectrum; }
-    const std::vector<std::vector<double>>& get_log1p_input() const { return log1p_input_cpp; }
 
 private:
     // Audio processing parameters (must match Python implementation)
@@ -47,8 +44,6 @@ private:
     const double amin = 1e-10;         // Minimum amplitude clipping
 
     std::vector<std::vector<double>> mel_filterbank; // (n_freqs, n_mels)
-    std::vector<std::vector<double>> last_power_spectrum;
-    std::vector<std::vector<double>> log1p_input_cpp;
 
     // Helper functions
     void create_mel_filterbank();

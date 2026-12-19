@@ -3,6 +3,7 @@
 #include "MelSpectrogram.h"
 #include "InferenceProcessor.h"
 #include "Postprocessor.h"
+#include "DBNPostprocessor.h"
 
 #include <iostream>
 #include <memory>
@@ -14,6 +15,7 @@
 #include <codecvt>
 #include <locale>
 #include "miniaudio.h"
+#include "CDSPResampler.h"
 namespace BeatThis {
 
 // Pimpl implementation
@@ -21,9 +23,10 @@ class BeatThis::Impl {
 public:
     Ort::Env env;
     std::unique_ptr<Ort::Session> session;
+    bool use_dbn;
 
-    explicit Impl(const std::string& onnx_model_path) 
-        : env(ORT_LOGGING_LEVEL_WARNING, "beat_this_cpp_api") {
+    explicit Impl(const std::string& onnx_model_path, bool use_dbn_)
+        : env(ORT_LOGGING_LEVEL_WARNING, "beat_this_cpp_api"), use_dbn(use_dbn_) {
         // Check if file exists
         std::ifstream file_check(onnx_model_path);
         if (!file_check.good()) {
@@ -58,8 +61,8 @@ public:
     }
 };
 
-BeatThis::BeatThis(const std::string& onnx_model_path) 
-    : pImpl(std::make_unique<Impl>(onnx_model_path)) {
+BeatThis::BeatThis(const std::string& onnx_model_path, bool use_dbn)
+    : pImpl(std::make_unique<Impl>(onnx_model_path, use_dbn)) {
 }
 
 BeatThis::~BeatThis() = default;
@@ -129,36 +132,31 @@ namespace {
         return beat_counts;
     }
 
-    // Helper function to resample audio
-    bool resample_audio(const std::vector<float>& in_buffer, int in_rate, 
+    // Helper function to resample audio using r8brain (high quality, MIT license)
+    bool resample_audio(const std::vector<float>& in_buffer, int in_rate,
                        std::vector<float>& out_buffer, int out_rate) {
-        ma_resampler resampler;
-        ma_resampler_config resampler_config = ma_resampler_config_init(
-            ma_format_f32, 1, (ma_uint32)in_rate, (ma_uint32)out_rate, ma_resample_algorithm_linear);
+        static constexpr int kChunkSize = 4096;
+        r8b::CDSPResampler24 resampler(in_rate, out_rate, kChunkSize);
 
-        ma_result result = ma_resampler_init(&resampler_config, nullptr, &resampler);
-        if (result != MA_SUCCESS) {
-            std::cerr << "Error: ma_resampler_init failed: " << ma_result_description(result) << std::endl;
-            return false;
+        const size_t total_in = in_buffer.size();
+        const size_t estimated_out = static_cast<size_t>(
+            static_cast<double>(total_in) * out_rate / in_rate + 1);
+        out_buffer.reserve(estimated_out);
+
+        // Convert float→double per chunk to avoid a full-size double copy (~84 MB)
+        std::vector<double> chunk_d(kChunkSize);
+        size_t pos = 0;
+        while (pos < total_in) {
+            const int chunk = static_cast<int>(std::min<size_t>(kChunkSize, total_in - pos));
+            for (int i = 0; i < chunk; ++i) chunk_d[i] = in_buffer[pos + i];
+            double* op = nullptr;
+            const int nout = resampler.process(chunk_d.data(), chunk, op);
+            for (int i = 0; i < nout; ++i) {
+                out_buffer.push_back(static_cast<float>(op[i]));
+            }
+            pos += chunk;
         }
 
-        ma_uint64 in_frames = in_buffer.size();
-        ma_uint64 out_frames_estimated = 0;
-        ma_resampler_get_expected_output_frame_count(&resampler, in_frames, &out_frames_estimated);
-        out_buffer.resize(out_frames_estimated);
-
-        ma_uint64 frames_in = in_frames;
-        ma_uint64 frames_out = out_frames_estimated;
-
-        result = ma_resampler_process_pcm_frames(&resampler, in_buffer.data(), &frames_in, out_buffer.data(), &frames_out);
-        if (result != MA_SUCCESS) {
-            std::cerr << "Error: ma_resampler_process_pcm_frames failed: " << ma_result_description(result) << std::endl;
-            ma_resampler_uninit(&resampler, nullptr);
-            return false;
-        }
-
-        out_buffer.resize(frames_out);
-        ma_resampler_uninit(&resampler, nullptr);
         return true;
     }
 
@@ -197,6 +195,8 @@ BeatResult BeatThis::process_audio(const std::vector<float>& audio_data,
             if (!resample_audio(mono_audio, samplerate, resampled_buffer, target_samplerate)) {
                 throw std::runtime_error("Failed to resample audio");
             }
+            // Release mono_audio early (~42 MB for 4-min stereo) — no longer needed after resampling
+            std::vector<float>().swap(mono_audio);
         } else {
             resampled_buffer = std::move(mono_audio);
         }
@@ -209,7 +209,32 @@ BeatResult BeatThis::process_audio(const std::vector<float>& audio_data,
         InferenceProcessor processor(*(pImpl->session), pImpl->env);
         auto beat_downbeat_logits = processor.process_spectrogram(spectrogram);
 
-        // Post-process to get beat and downbeat times
+        if (pImpl->use_dbn) {
+            // DBN post-processing (madmom-compatible Viterbi beat tracking)
+            const auto& beat_logits_f = beat_downbeat_logits.first;
+            const auto& db_logits_f = beat_downbeat_logits.second;
+            std::vector<double> beat_logits_d(beat_logits_f.begin(), beat_logits_f.end());
+            std::vector<double> db_logits_d(db_logits_f.begin(), db_logits_f.end());
+
+            auto combined_act = DBNPostprocessor::logits_to_combined_act(beat_logits_d, db_logits_d);
+            DBNPostprocessor dbn;
+            auto dbn_result = dbn.process(combined_act);
+
+            // DBN returns beat_numbers directly; no conversion needed
+            std::vector<float> beats;
+            std::vector<float> downbeats;
+            std::vector<int> beat_counts;
+            for (size_t i = 0; i < dbn_result.times.size(); ++i) {
+                float t = static_cast<float>(dbn_result.times[i]);
+                beats.push_back(t);
+                beat_counts.push_back(dbn_result.beat_numbers[i]);
+                if (dbn_result.beat_numbers[i] == 1)
+                    downbeats.push_back(t);
+            }
+            return BeatResult{std::move(beats), std::move(downbeats), std::move(beat_counts)};
+        }
+
+        // Minimal post-processing (default)
         Postprocessor postprocessor;
         auto beat_downbeat_times = postprocessor.process(
             beat_downbeat_logits.first, beat_downbeat_logits.second);

@@ -1,10 +1,12 @@
+#ifndef _USE_MATH_DEFINES
+#define _USE_MATH_DEFINES
+#endif
 #include "MelSpectrogram.h"
 #include <vector>
 #include <complex>
 #include <cmath>
 #include <numeric>
 #include <algorithm>
-#include <numbers>
 #include "pocketfft_hdronly.h"
 
 // Constructor
@@ -56,7 +58,7 @@ float MelSpectrogram::mel_to_hz(float mel) {
 std::vector<float> MelSpectrogram::create_hann_window(int size) {
     std::vector<float> window(size);
     for (int i = 0; i < size; ++i) {
-        window[i] = 0.5f * (1.0f - std::cos(2.0f * std::numbers::pi * i / size));
+        window[i] = 0.5f * (1.0f - std::cos(2.0f * M_PI * i / size));
     }
     return window;
 }
@@ -146,8 +148,6 @@ std::vector<std::vector<float>> MelSpectrogram::compute(const std::vector<float>
     }
 
     std::vector<std::vector<float>> mel_spectrogram_output(num_frames, std::vector<float>(n_mels));
-    log1p_input_cpp.resize(num_frames, std::vector<double>(n_mels));
-    last_power_spectrum.resize(num_frames, std::vector<double>(n_fft / 2 + 1));
 
     // PocketFFT setup
     std::vector<std::complex<float>> out_pocket(n_fft / 2 + 1);
@@ -176,16 +176,12 @@ std::vector<std::vector<float>> MelSpectrogram::compute(const std::vector<float>
             amplitude_spectrum[j] = std::sqrt(real * real + imag * imag) / normalization_factor;
         }
         
-        // Store the computed spectrum for this frame
-        last_power_spectrum[i] = amplitude_spectrum;
-
         // Apply Mel filterbank and log scaling
         for (int m = 0; m < n_mels; ++m) {
             double mel_energy = 0.0;
             for (int k = 0; k < n_fft / 2 + 1; ++k) {
                 mel_energy += amplitude_spectrum[k] * mel_filterbank[k][m];
             }
-            log1p_input_cpp[i][m] = log_multiplier * mel_energy;
             mel_spectrogram_output[i][m] = std::log1p(log_multiplier * std::max(mel_energy, amin));
         }
     }
@@ -194,5 +190,3 @@ std::vector<std::vector<float>> MelSpectrogram::compute(const std::vector<float>
 
     return mel_spectrogram_output;
 }
-
-

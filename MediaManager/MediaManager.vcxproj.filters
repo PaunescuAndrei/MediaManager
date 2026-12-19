@@ -337,6 +337,9 @@
     <ClCompile Include="src\thirdparty\beat_this\Postprocessor.cpp">
       <Filter>Source Files\thirdparty\beat_this</Filter>
     </ClCompile>
+    <ClCompile Include="src\thirdparty\beat_this\DBNPostprocessor.cpp">
+      <Filter>Source Files\thirdparty\beat_this</Filter>
+    </ClCompile>
     <ClCompile Include="src\QtClasses\Models\VideosModel.cpp">
       <Filter>Source Files\QtClasses\Models</Filter>
     </ClCompile>
@@ -490,6 +493,9 @@
       <Filter>Header Files\thirdparty\beat_this</Filter>
     </ClInclude>
     <ClInclude Include="src\thirdparty\beat_this\Postprocessor.h">
+      <Filter>Header Files\thirdparty\beat_this</Filter>
+    </ClInclude>
+    <ClInclude Include="src\thirdparty\beat_this\DBNPostprocessor.h">
       <Filter>Header Files\thirdparty\beat_this</Filter>
     </ClInclude>
     <ClInclude Include="src\general\VideoData.h">
